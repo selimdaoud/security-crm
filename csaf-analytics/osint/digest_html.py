@@ -117,7 +117,7 @@ def changes_section(status_changes, levels):
                    table(["Story", "Product", "Change", "Evidence"], rows), open_=True)
 
 
-def stories_section(sections, levels):
+def stories_section(sections, levels, news_days):
     keyed = []
     for sec in sections:
         for s in sec["stories"]:
@@ -149,7 +149,13 @@ def stories_section(sections, levels):
     body = tools([s["name"] for s in sections], "Search story, outlet, CVE…", levels,
                  "Open claims only (unconfirmed / victim disclosed)")
     body += table(["Status", "Story", "Product", "First report", "Last report ↓", "Evidence", "Oracle since first report"], rows)
-    return section("News Coverage", "news grouped by incident, most recent first", rows, body, open_=True)
+    return section(
+        "News Coverage",
+        f"3-week view: published in the last {news_days} days, grouped by incident",
+        rows,
+        body,
+        open_=True,
+    )
 
 
 def mentions_section(sections):
@@ -186,7 +192,7 @@ def loose_cves_section(sections):
 
 # ---------- page ----------
 
-def render_html(sections, status_changes, generated, since, full, levels, sources):
+def render_html(sections, status_changes, generated, since, news_days, full, levels, sources):
     stories = [s for sec in sections for s in sec["stories"]]
     # News Coverage entries whose first report is less than a week old (exposed as <meta name="new">)
     week_ago = date.fromordinal(date.today().toordinal() - 7).isoformat()
@@ -216,7 +222,7 @@ def render_html(sections, status_changes, generated, since, full, levels, source
 
     body = "".join([
         changes_section(status_changes, levels),
-        stories_section(sections, levels),
+        stories_section(sections, levels, news_days),
         mentions_section(sections),
         loose_cves_section(sections),
     ]) or '<div class="cr-note">Nothing new since the last run. Run without <b>--no-full</b> to see everything in the window.</div>'
@@ -231,7 +237,7 @@ def render_html(sections, status_changes, generated, since, full, levels, source
 </head><body><main class="cr">
 <header class="cr-head"><h1>Product Risk Digest</h1><div class="cr-meta">
 <span><b>As of</b> {today}</span><span><b>Window</b> {start} to {today}</span>
-<span><b>Generated</b> {escape(generated)}</span><span><b>View</b> {mode}</span><span><b>Products</b> {escape(products)}</span>
+<span><b>Generated</b> {escape(generated)}</span><span><b>View</b> {mode}</span><span><b>News coverage</b> 3-week view (last {news_days} days)</span><span><b>Products</b> {escape(products)}</span>
 </div></header>
 <div class="cr-note"><b>Interpretation.</b> Story statuses are heuristic and only move up:
 <b>Claimed</b> (attacker or press claim) → <b>Victim disclosed</b> → <b>Vendor fix (probable)</b> (an Oracle Security Alert

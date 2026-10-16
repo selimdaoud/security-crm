@@ -171,6 +171,24 @@ class Phase0Tests(unittest.TestCase):
         self.assertEqual(messages, [])
 
     def test_business_priority_policy_includes_high_epss(self):
+        p1_tier, p1_reason = csaf_phase0._decision_tier(
+            {
+                "kev": False,
+                "public_exploits": 0,
+                "epss": 0.70,
+                "epss_percentile": 0.99,
+                "pre_auth": False,
+                "cvss_score": 7.5,
+                "scope_changed": False,
+            }
+        )
+        self.assertEqual(p1_tier, 1)
+        self.assertEqual(
+            csaf_phase0._business_priority(p1_tier),
+            ("P1", "Immediate Exploitation Priority"),
+        )
+        self.assertEqual(p1_reason, "Very high EPSS: 70.0% probability (≥70%)")
+
         tier, reason = csaf_phase0._decision_tier(
             {
                 "kev": False,
@@ -292,7 +310,7 @@ class Phase0Tests(unittest.TestCase):
 
             report_data = json.loads((output / "report-data.json").read_text())
             self.assertEqual(report_data["schema_version"], 8)
-            self.assertEqual(report_data["prioritization_version"], 2)
+            self.assertEqual(report_data["prioritization_version"], 3)
             self.assertEqual(report_data["advisory"]["title"], "Oracle Test Advisory")
             self.assertEqual(report_data["kpis"]["affected_cves"], 1)
             self.assertEqual(report_data["kpis"]["affected_findings"], 1)
@@ -403,6 +421,22 @@ class Phase0Tests(unittest.TestCase):
             self.assertIn("Show related CVEs", report_html)
             self.assertIn("signalBadge", report_html)
             self.assertIn('data-section="${esc(title)}"', report_html)
+            self.assertIn("omittedSectionTitles", report_html)
+            self.assertIn('"Composants tiers embarqués","Blast radius","Déclarations VEX"', report_html)
+            self.assertIn("Generate SBOM report", report_html)
+            self.assertIn("pdfProductReport", report_html)
+            self.assertIn("pdfPriorityPolicy", report_html)
+            self.assertIn("P1 — Immediate Exploitation Priority", report_html)
+            self.assertIn("EPSS probability is at least 70%", report_html)
+            self.assertIn("data-pdf-product", report_html)
+            self.assertIn("window.open", report_html)
+            self.assertIn("Download CSV", report_html)
+            self.assertIn("selectedProductsCsv", report_html)
+            self.assertIn("text/csv;charset=utf-8", report_html)
+            self.assertIn('class="pdf-product-family"><summary>', report_html)
+            self.assertNotIn('class="pdf-product-family" open>', report_html)
+            self.assertIn('.pdf-product-family summary::before', report_html)
+            self.assertIn('content:"▸"', report_html)
             self.assertIn("root.insertBefore(productSection,cveSection)", report_html)
             self.assertIn("root.insertBefore(familySection,productSection)", report_html)
             self.assertIn("data-epss-trend-cve", report_html)

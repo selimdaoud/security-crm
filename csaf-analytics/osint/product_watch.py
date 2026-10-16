@@ -17,8 +17,8 @@ Writes data/product_digest.md and data/product_digest.html (--full: data/product
 every entry in the HTML links to its source. State is kept in SQLite. Stdlib only.
 
 Usage:
-    python3 product_watch.py                 # everything in the last 90 days -> data/product_report.html
-    python3 product_watch.py --since 30      # narrower window
+    python3 product_watch.py                 # patches/CVEs in the last 90 days; news in the latest 3 weeks
+    python3 product_watch.py --since 30      # narrower patch/CVE window; news remains a 3-week view
     python3 product_watch.py --no-full       # only new items / story updates since the last run
     python3 product_watch.py --no-full --webhook URL   # daily alert to a Slack-style webhook
 Set NVD_API_KEY in the environment for faster NVD queries.
@@ -52,6 +52,7 @@ EPSS_URL = "https://api.first.org/data/v1/epss"
 ORACLE_ALERTS_URL = "https://www.oracle.com/security-alerts/"
 CVE_RX = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 
+NEWS_COVERAGE_DAYS = 21    # three-week reporting view; older articles are excluded
 STORY_LOOKBACK_DAYS = 45   # articles re-clustered each run
 STORY_LINK_DAYS = 7        # max gap between two articles of the same story
 STORY_MATCH = 0.3          # weighted headline overlap needed to link two articles
@@ -735,7 +736,7 @@ def main():
     p.add_argument("--config", type=Path, default=HERE / "products.json")
     p.add_argument("--db", type=Path, default=HERE / "data" / "product_watch.db")
     p.add_argument("--out", type=Path, default=HERE / "data")
-    p.add_argument("--since", type=int, default=90, help="window in days for news, patches and CVEs (NVD max 119)")
+    p.add_argument("--since", type=int, default=90, help="window in days for patches and CVEs (NVD max 119; news is always 3 weeks)")
     p.add_argument("--max-cves", type=int, default=5, help="loose CVEs listed per product")
     p.add_argument("--max-stories", type=int, default=8, help="stories listed per product")
     p.add_argument("--full", action=argparse.BooleanOptionalAction, default=True,
@@ -760,7 +761,7 @@ def main():
         prod["_rules"] = compile_terms(prod["terms"])
     now = datetime.now(timezone.utc)
     now_s = now.isoformat(timespec="seconds")
-    cutoff = now - timedelta(days=args.since)
+    news_cutoff = now - timedelta(days=NEWS_COVERAGE_DAYS)
     if args.full:
         # Work on a scratch copy with the "already reported" marks cleared; keep the
         # story statuses so status history and the advisory cache still apply.
@@ -813,12 +814,17 @@ def main():
     for prod in products:
         if prod.get("news_query"):
             try:
-                articles += news_articles(google_news_feed(prod["news_query"], args.since), products, cutoff, prod)
+                articles += news_articles(
+                    google_news_feed(prod["news_query"], NEWS_COVERAGE_DAYS),
+                    products,
+                    news_cutoff,
+                    prod,
+                )
             except Exception as e:
                 warn(f"Google News for {prod['name']} failed: {e}")
     for feed in cfg.get("feeds", []):
         try:
-            articles += news_articles(feed, products, cutoff)
+            articles += news_articles(feed, products, news_cutoff)
         except Exception as e:
             warn(f"feed {feed['name']} failed: {e}")
     # These higher-signal research, CERT, exploit and vendor feeds are queried
@@ -828,7 +834,7 @@ def main():
     if cve_products:
         for feed in cfg.get("cve_feeds", []):
             try:
-                articles += news_articles(feed, cve_products, cutoff)
+                articles += news_articles(feed, cve_products, news_cutoff)
             except Exception as e:
                 warn(f"CVE feed {feed['name']} failed: {e}")
 
@@ -850,7 +856,7 @@ def main():
             "INSERT OR IGNORE INTO articles (id, product, date, first_seen, story, raw) VALUES (?, ?, ?, ?, NULL, ?)",
             (a["id"], a["product"], a["date"], now_s, json.dumps(a, ensure_ascii=False)),
         )
-    lookback = (now - timedelta(days=max(STORY_LOOKBACK_DAYS, args.since))).strftime("%Y-%m-%d")
+    lookback = news_cutoff.strftime("%Y-%m-%d")
     rows = db.execute(
         "SELECT id, product, first_seen, story, raw FROM articles WHERE date >= ?", (lookback,)
     ).fetchall()
@@ -940,7 +946,8 @@ def main():
     # --full gets its own file so a quiet daily run doesn't overwrite the full picture
     html_path = args.out / ("product_report.html" if args.full else "product_digest.html")
     html_path.write_text(
-        render_html(sections, status_changes, generated=now_s, since=args.since, full=args.full, levels=LEVELS,
+        render_html(sections, status_changes, generated=now_s, since=args.since, news_days=NEWS_COVERAGE_DAYS,
+                    full=args.full, levels=LEVELS,
                     sources={"kev": len(kev), "advisories": len(advisories), "nvd": len(nvd),
                              "articles": len(articles), "warnings": WARNINGS}),
         encoding="utf-8",

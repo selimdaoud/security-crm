@@ -10,3 +10,6 @@ output/
 var/output/
 var/input/
 *.tmp-*/
+
+# Phase 1 discovery snapshots and generated bundles.
+/.report/

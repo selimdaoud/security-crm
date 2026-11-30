@@ -26,19 +26,78 @@ first execution, existing feed entries establish the baseline as `CURRENT`.
 Subsequent unseen entries are marked `NEW`; previously known entries whose
 title, advisory URL or source publication date changed are marked `UPDATED`.
 
-Publication discovery and CSAF processing are currently separate. The RSS feed
-identifies the advisory HTML publication, while the Python generator requires
-the corresponding published CSAF JSON URL explicitly through `--url`. For
-example:
+Phase 0 still accepts an explicit published CSAF JSON URL through `--url`.
+Phase 1 now connects discovery to processing: it reads Oracle's public advisory
+index, follows the published CSAF links, and runs the existing Phase 0 generator
+for the latest CPU, CSPU and Security Alert initially published within a lookback
+window. This is independent of the existing APEX RSS monitor; it does not update
+`SECURITY_PUBLICATIONS`.
 
-```text
-RSS advisory: https://www.oracle.com/security-alerts/cspuaug2026.html
-CSAF input:   https://www.oracle.com/docs/tech/security-alerts/cspuaug2026csaf.json
+## Phase 1: latest of each type within N days
+
+Run from the project directory:
+
+```sh
+python3 csaf_phase1.py --days 30
+# Equivalent installed/package command:
+csaf-analytics phase1 --days 30
+# Choose specific types or an output location:
+python3 csaf_phase1.py --days 90 --types cpu cspu --output-dir .report/quarter
 ```
 
-Automatically resolving the CSAF JSON URL and triggering the generator for a
-`NEW` or `UPDATED` publication is a planned integration step; it is not part of
-the current Phase 0 implementation.
+The default is **30 days**, all three types (`cpu`, `cspu`, `security-alert`), and
+`.report/phase1/` relative to the current working directory. Phase 1 deliberately
+uses this default rather than the Phase 0 runtime `var/` tree or the global
+`--data-dir` setting; use `--output-dir` to override it. Each invocation creates
+an independent timestamped run:
+
+```text
+.report/phase1/<UTC-timestamp>_<run-id>/
+├── summary.json
+├── discovery-index.html
+├── cpu/<phase0-batch>/...             # when an eligible CPU exists
+├── cspu/<phase0-batch>/...
+└── security-alert/<phase0-batch>/...
+```
+
+Selection uses the inclusive rolling UTC window `[run start - N days, run start]`
+and CSAF `document.tracking.initial_release_date`, not the latest revision date.
+Only `final` publications whose current revision is also already released are
+eligible. The latest eligible initial publication wins separately for each type;
+a recent revision of an older advisory does not make that advisory newly eligible.
+The downloaded current revision is retained. Published advisory links and their
+CSAF references are followed rather than guessing URLs from a release calendar.
+CPU/CSPU filename months and the index's last-revision dates are used to avoid
+fetching clearly older publications. Other candidates are checked against their
+CSAF metadata. This covers the public advisory index, not pre-2021 archives.
+
+`summary.json` records the date window, selected IDs/revisions, source URLs and
+hashes, candidate eligibility, relative bundle paths, enrichment source statuses,
+and errors. The downloaded index is retained with its hash. The CSAF source hash
+is checked again against the Phase 0 bundle to detect an advisory changing during
+the run. HTML index revision numbers and CSAF revision numbers are independent;
+the recorded advisory revision comes from CSAF.
+
+A type with no eligible publication is recorded as `no_publication_in_window`;
+that is a successful outcome. Discovery or processing errors return exit code 1;
+other types continue and completed bundles remain available. If a candidate
+cannot be inspected, that type is marked `discovery_failed` rather than silently
+falling back to an older advisory. An entirely unrecognised index is a discovery
+failure. A run with no eligible publications returns 0 and status `no_publications`.
+Repeated executions intentionally create fresh snapshots, including enrichment;
+there is no incremental state or skip-previously-processed behaviour.
+
+Phase 0 enrichment options are supported: `--epss-file`, `--kev-file`,
+`--nvd-file`, `--offline`, `--timeout`, `--retries`, `--quiet`, and
+`--no-html-report`. `NVD_API_KEY` is inherited through Phase 0. **`--offline`
+disables online enrichment only**; advisory discovery and CSAF downloads still
+require network access. As in Phase 0, a completed bundle can contain unavailable
+or disabled enrichment sources; their individual statuses are saved in the bundle
+and Phase 1 summary.
+
+Each output bundle is schema-8 Phase 0 output and can be supplied directly to
+`cohort_report.py`. Phase 1 does not merge advisories or automatically generate
+cohort reports. The original `csaf_phase0.py --url ...` workflow remains available.
 
 ## Quick start
 

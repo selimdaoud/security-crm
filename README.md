@@ -23,6 +23,42 @@ datasets and standalone HTML reports.
   [`csaf-analytics/README.md`](csaf-analytics/README.md).
 - For all other documents, use [`docs/README.md`](docs/README.md).
 
+## Phase 1: latest Oracle advisories within N days
+
+Phase 1 discovers the latest CPU, CSPU and Security Alert initially published
+within the last N days, then runs the existing Phase 0 extraction and enrichment
+for each selected advisory. From the repository root:
+
+```sh
+csaf-analytics/.venv/bin/python csaf-analytics/csaf_phase1.py --days 30
+# Equivalent unified command:
+csaf-analytics/.venv/bin/csaf-analytics phase1 --days 30
+# Limit advisory types or override the output directory:
+csaf-analytics/.venv/bin/csaf-analytics phase1 --days 90 \
+  --types cpu cspu --output-dir .report/quarter
+```
+
+Defaults are **30 days**, all three advisory types, and
+`.report/phase1/<UTC-timestamp>_<run-id>/` relative to the current working
+directory. Each run contains `summary.json`, the discovery index snapshot and
+separate Phase 0 bundles for the selected types. These bundles can be passed to
+`cohort_report.py`; Phase 1 does not merge advisories or generate cohorts itself.
+
+Selection uses the CSAF initial publication date in an inclusive rolling UTC
+window. A recent revision of an older advisory does not make it newly eligible.
+Only final publications with an already-released current revision are selected.
+A type with no publication in the window is recorded explicitly and is not an
+error. Discovery or processing failures return exit code 1 while allowing other
+types to complete; a candidate discovery failure does not silently select an
+older advisory. The summary retains selected revisions, source hashes, bundle
+paths, enrichment statuses and errors.
+
+Phase 0 enrichment options are supported, including local EPSS/KEV/NVD files,
+`--timeout`, `--retries` and `--no-html-report`. `--offline` disables online
+enrichment only: discovery and CSAF downloads still require network access.
+See the [Phase 1 guide](csaf-analytics/README.md#phase-1-latest-of-each-type-within-n-days)
+for full behaviour and output details.
+
 ## Repository conventions
 
 - Documentation and file names are in English.

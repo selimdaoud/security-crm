@@ -160,15 +160,30 @@ def _write_summary(run: Path, summary: dict) -> None:
     temporary.replace(run / "summary.json")
 
 
-def generate_phase1(output_root: Path = Path(".report/phase1"), *, days: int = 30,
+def generate_cohort_report(bundle: Path, destination: Path, rules_path: Path | None = None) -> dict:
+    """Load the optional generator only when cohort reporting was requested."""
+    try:
+        from .cohorts import generate
+    except ImportError as exc:
+        raise Phase1Error(
+            f"Cohort generator unavailable ({exc}). Install the project with its cohorts extra: "
+            "python -m pip install '.[cohorts]'"
+        ) from exc
+    return generate(bundle, destination, rules_path)
+
+
+def generate_phase1(output_root: Path = Path("phase1-reports"), *, days: int = 30,
                     types=TYPES, timeout: float = 15, retries: int = 1,
                     offline: bool = False, epss_file: Path | None = None,
                     kev_file: Path | None = None, nvd_file: Path | None = None,
-                    html_report: bool = True, now: datetime | None = None,
+                    html_report: bool = True, cohort_reports: bool = False,
+                    cohort_rules: Path | None = None, now: datetime | None = None,
                     progress=None) -> Path:
     """One independent Phase 0 bundle per type, with durable per-type outcomes."""
     if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
         raise Phase1Error("days must be a positive integer")
+    if cohort_rules is not None and not cohort_reports:
+        raise Phase1Error("cohort_rules requires cohort reporting (--cohorts)")
     kinds = tuple(dict.fromkeys(types))
     if not kinds or any(kind not in TYPES for kind in kinds):
         raise Phase1Error(f"types must contain one or more of {TYPES}")
@@ -188,9 +203,13 @@ def generate_phase1(output_root: Path = Path(".report/phase1"), *, days: int = 3
     summary = {"schema_version": 1, "phase": 1, "started_at": started.isoformat(),
                "days": days, "window_start": cutoff.isoformat(), "window_end": started.isoformat(),
                "date_basis": "CSAF document.tracking.initial_release_date (inclusive UTC window)",
-               "discovery_url": INDEX_URL, "status": "running", "results": {}}
+               "discovery_url": INDEX_URL, "cohort_reports": cohort_reports,
+               "cohort_rules": str(cohort_rules) if cohort_rules is not None else None,
+               "status": "running", "results": {}}
     for kind in kinds:
         summary["results"][kind] = {"status": "pending", "candidates": [], "errors": []}
+        if cohort_reports:
+            summary["results"][kind]["cohort_report"] = {"status": "not_generated"}
     _write_summary(run, summary)
 
     def download(url, label):
@@ -257,8 +276,25 @@ def generate_phase1(output_root: Path = Path(".report/phase1"), *, days: int = 3
                 outcome["errors"].append({"error": str(exc)})
                 _emit(progress, "ERROR", f"{kind}: {exc}")
             _write_summary(run, summary)
+            if cohort_reports and outcome["status"] == "completed":
+                destination = bundle.parent / f"{bundle.name}_cohorts"
+                outcome["cohort_report"] = {"status": "generating",
+                                            "directory": str(destination.relative_to(run))}
+                _write_summary(run, summary)
+                try:
+                    _emit(progress, "INFO", f"Generating cohorts for {selected['advisory_id']}")
+                    cohort_data = generate_cohort_report(bundle, destination, cohort_rules)
+                    outcome["cohort_report"].update(
+                        status="completed", html=str((destination / "cohort-view.html").relative_to(run)),
+                        summary=cohort_data["summary"])
+                except (Phase0Error, OSError, ValueError, KeyError) as exc:
+                    outcome["status"] = "cohort_failed"
+                    outcome["cohort_report"].update(status="failed", error=str(exc))
+                    outcome["errors"].append({"stage": "cohorts", "error": str(exc)})
+                    _emit(progress, "ERROR", f"{kind} cohorts: {exc}")
+                _write_summary(run, summary)
         failed = any(item["status"].endswith("failed") for item in summary["results"].values())
-        completed = any(item["status"] == "completed" for item in summary["results"].values())
+        completed = any(item["status"] in {"completed", "cohort_failed"} for item in summary["results"].values())
         summary["status"] = "partial_failure" if failed and completed else "failed" if failed else "completed" if completed else "no_publications"
     except (Phase0Error, OSError, ValueError, UnicodeError) as exc:
         summary["status"] = "failed"
@@ -277,21 +313,24 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=30, help="Publication lookback in days (default: 30)")
     parser.add_argument("--types", nargs="+", choices=TYPES, default=list(TYPES), help="Default: all three types")
-    parser.add_argument("--output-dir", type=Path, default=Path(".report/phase1"),
-                        help="Run parent directory (default: .report/phase1 relative to working directory)")
+    parser.add_argument("--output-dir", type=Path, default=Path("phase1-reports"),
+                        help="Run parent directory (default: phase1-reports relative to working directory)")
     parser.add_argument("--timeout", type=float, default=15)
     parser.add_argument("--retries", type=int, default=1)
     parser.add_argument("--offline", action="store_true", help="Disable online enrichment; discovery and CSAF downloads still require network")
     for name in ("epss", "kev", "nvd"):
         parser.add_argument(f"--{name}-file", type=Path, help=f"Local {name.upper()} enrichment snapshot")
     parser.add_argument("--quiet", action="store_true")
-    parser.add_argument("--no-html-report", action="store_true")
+    parser.add_argument("--no-html-report", action="store_true", help="Skip advisory HTML; requested cohort HTML is still generated")
+    parser.add_argument("--cohorts", action="store_true", help="Generate a cohort report for each new advisory bundle (requires cohorts extra)")
+    parser.add_argument("--cohort-rules", type=Path, help="Custom cohort YAML catalogue (requires --cohorts)")
     args = parser.parse_args(argv)
     try:
         run = generate_phase1(args.output_dir, days=args.days, types=args.types, timeout=args.timeout,
                               retries=args.retries, offline=args.offline, epss_file=args.epss_file,
                               kev_file=args.kev_file, nvd_file=args.nvd_file,
-                              html_report=not args.no_html_report,
+                              html_report=not args.no_html_report, cohort_reports=args.cohorts,
+                              cohort_rules=args.cohort_rules,
                               progress=None if args.quiet else _console_progress)
         summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     except (Phase0Error, OSError) as exc:

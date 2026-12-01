@@ -57,3 +57,39 @@ part of the target APEX import bundle.
 Detailed product and CVE field definitions currently follow the implementation
 in `src/csaf_analytics/phase0.py`. Formal JSON Schema files can be introduced in
 a later contract-hardening step.
+
+## Multiple component descriptions in source findings
+
+The findings CSV has an additive `description_candidates` column. When several
+Oracle descriptions match the same product entry, this column contains a JSON
+array of the original notes. `description` preserves those notes separated by
+blank lines; component labels include all matched components. Structured scores
+remain scoped to the product ID, and a description-based score/vector fallback
+is used only when exactly one description matches. Historical bundles do not
+contain this column and remain readable. This is a findings-level extension;
+the report JSON schema remains version 8.
+
+
+## Prioritization policy version 4
+
+P1 remains KEV membership or EPSS probability >= 70%. Existing P2 exploit-reference
+and high-EPSS-percentile rules take precedence over a new technical P2 floor:
+an affected finding must have CVSS score >= 9.0 and <= 10.0, with
+`AV:N/AC:L/PR:N/UI:N` in its own CVSS 3.0 or 3.1 vector. Missing, unsupported or
+duplicate required vector metrics do not satisfy this rule. Scope change is not
+required. P2 is labelled **High Remediation Priority**, because technical exposure
+can justify it independently of observed exploitation signals.
+
+The new rule is detailed tier 6. The prior P3 technical conditions move to tiers
+7 (other critical pre-auth), 8 (pre-auth) and 9 (scope changed); the standard cycle
+moves to tier 10/P4. P1 remains tier 1 and existing P2 signal tiers 3–5 retain
+their meaning. This is a policy version change; the report schema stays at 8.
+
+`critical_network_exposure` is an additive boolean on affected CVE rows.
+A CVE qualifies when at least one of its affected
+findings independently meets every condition; scores and metrics from different
+findings are never combined. Each product/version entry uses its own finding,
+so a CVE can be P2 overall while another affected product entry remains P3/P4.
+Known-not-affected findings cannot trigger promotion. Cohort reports inherit the
+source report's priorities and policy version. Existing snapshots remain unchanged
+until regenerated; this policy does not confirm exploitation or customer exposure.

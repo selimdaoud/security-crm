@@ -39,23 +39,26 @@ Run from the project directory:
 
 ```sh
 python3 csaf_phase1.py --days 30
+# Also generate a cohort report for each new advisory bundle:
+python3 csaf_phase1.py --days 30 --cohorts
 # Equivalent installed/package command:
-csaf-analytics phase1 --days 30
+csaf-analytics phase1 --days 30 --cohorts
 # Choose specific types or an output location:
-python3 csaf_phase1.py --days 90 --types cpu cspu --output-dir .report/quarter
+python3 csaf_phase1.py --days 90 --types cpu cspu --output-dir phase1-reports/quarter
 ```
 
 The default is **30 days**, all three types (`cpu`, `cspu`, `security-alert`), and
-`.report/phase1/` relative to the current working directory. Phase 1 deliberately
+`phase1-reports/` relative to the current working directory. Phase 1 deliberately
 uses this default rather than the Phase 0 runtime `var/` tree or the global
 `--data-dir` setting; use `--output-dir` to override it. Each invocation creates
 an independent timestamped run:
 
 ```text
-.report/phase1/<UTC-timestamp>_<run-id>/
+phase1-reports/<UTC-timestamp>_<run-id>/
 ├── summary.json
 ├── discovery-index.html
 ├── cpu/<phase0-batch>/...             # when an eligible CPU exists
+├── cpu/<phase0-batch>_cohorts/...     # with --cohorts; outside the immutable bundle
 ├── cspu/<phase0-batch>/...
 └── security-alert/<phase0-batch>/...
 ```
@@ -96,8 +99,26 @@ or disabled enrichment sources; their individual statuses are saved in the bundl
 and Phase 1 summary.
 
 Each output bundle is schema-8 Phase 0 output and can be supplied directly to
-`cohort_report.py`. Phase 1 does not merge advisories or automatically generate
-cohort reports. The original `csaf_phase0.py --url ...` workflow remains available.
+`cohort_report.py`. Add `--cohorts` to invoke that same generator automatically
+after each newly generated bundle has passed its source-hash check. Install the
+optional dependency first with `python -m pip install '.[cohorts]'` from this
+project directory. Use `--cohort-rules path/to/catalogue.yaml` with `--cohorts`
+to select a custom catalogue; otherwise the bundled Oracle rules apply.
+
+Cohort output sits beside each advisory bundle in `<phase0-batch>_cohorts/`,
+containing `cohort-view.html`, `cohort-data.json`, `cohort-memberships.csv` and
+`cohort-rules.yaml`. The source bundle remains immutable. Each type's
+`cohort_report` summary entry records its status, relative directory, HTML path
+and cohort counts. Types without a new bundle have status `not_generated`.
+Without `--cohorts`, the cohort generator and its optional dependency are not
+loaded. `--no-html-report` skips only the advisory HTML; explicitly requested
+cohort HTML is still generated.
+
+A cohort failure marks that type `cohort_failed`, retains its completed advisory
+bundle and lets other types continue. The run returns exit code 1 and status
+`partial_failure` when an advisory bundle succeeded but requested cohorts failed.
+The cohort error is retained in `summary.json`. Phase 1 does not merge advisories.
+The original `csaf_phase0.py --url ...` workflow remains available.
 
 ## Quick start
 

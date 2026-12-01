@@ -1,0 +1,283 @@
+# Candidate cohorts: questions, Oracle prose extraction and ordered assignment rules.
+# First matching extraction/assignment rule wins. Missing evidence uses fallback_cohort.
+# CVSS metrics take precedence over prose. Increment rule_version when changing behavior.
+schema_version: 1
+rule_version: 2
+cohorts:
+  web:
+    title: HTTP services and clients
+    question: These vulnerabilities affect HTTP features that may act as clients or servers. We need to
+      identify which products use those features and determine whether untrusted requests,
+      responses or remote systems can interact with them.
+    checks:
+    - Confirm the affected feature and version are deployed.
+    - Identify client/server roles and permitted peers, routes and identities.
+    - Review authentication and interaction requirements for each CVE.
+    requires_refinement: false
+  tls:
+    title: TLS communication
+    question: These vulnerabilities affect features used for TLS communication. We need to identify the
+      communication paths in use, the remote systems involved, and the certificates and trust
+      settings that apply.
+    checks:
+    - Identify the affected TLS feature and communication direction.
+    - Document permitted peers and certificate/trust configuration.
+    - Check each CVE's specific prerequisites; TLS alone does not establish the flaw.
+    requires_refinement: false
+  rpc:
+    title: Remote invocation services
+    question: These vulnerabilities affect remote invocation services. We need to identify which
+      services are enabled and which networks and accounts can reach them.
+    checks:
+    - Identify the actual protocol, listener and client role.
+    - Document reachable network segments and authentication.
+    - Check protocol-specific CVE exceptions.
+    requires_refinement: false
+  database:
+    title: Database protocol access
+    question: These vulnerabilities affect database access features. We need to identify which
+      interfaces are enabled and which client systems and accounts can use them.
+    checks:
+    - Identify affected Oracle Net or SQL features and versions.
+    - Document listener reachability and permitted database accounts.
+    - Review required privileges per CVE.
+    requires_refinement: false
+  directory:
+    title: LDAP communication
+    question: These vulnerabilities affect LDAP features used to communicate with directories. We need
+      to identify the features in use and the remote systems and accounts they trust.
+    checks:
+    - Identify the affected LDAP feature and client/server role.
+    - Document permitted peers, credentials and network paths.
+    requires_refinement: false
+  saml:
+    title: Federated identity exchanges
+    question: These vulnerabilities affect SAML exchanges used for federated identity. We need to
+      identify the flows in use, their reachable endpoints, and the identities, issuers and
+      trust relationships involved.
+    checks:
+    - Identify the affected federation flow and role.
+    - Document trusted issuers, consumers and reachable endpoints.
+    requires_refinement: false
+  dns:
+    title: DNS communication
+    question: These vulnerabilities affect DNS features. We need to identify which features are in use
+      and determine whether untrusted clients or DNS responses can reach them.
+    checks:
+    - Identify resolver/server roles and permitted peers.
+    - Document network paths and CVE-specific prerequisites.
+    requires_refinement: false
+  mail:
+    title: SMTP communication
+    question: These vulnerabilities affect mail features that use SMTP. We need to identify which
+      features are enabled and which untrusted senders, recipients or mail servers can interact
+      with them.
+    checks:
+    - Identify affected SMTP client/server roles.
+    - Document permitted peers and authentication requirements.
+    requires_refinement: false
+  proxy:
+    title: SOCKS proxy communication
+    question: These vulnerabilities affect SOCKS communication features. We need to identify the
+      clients, proxies and destinations involved, and determine which of them are trusted.
+    checks:
+    - Identify the affected client/proxy role.
+    - Document permitted peers, destinations and authentication.
+    requires_refinement: false
+  ssh:
+    title: SSH access
+    question: These vulnerabilities affect SSH features that may act as clients or servers. We need to
+      identify which features are enabled and which networks and accounts can access them.
+    checks:
+    - Identify client/server roles and affected versions.
+    - Document permitted peers and account privileges.
+    requires_refinement: false
+  jdenet:
+    title: JDENET communication
+    question: These vulnerabilities affect JDENET communication features. We need to identify which
+      features are deployed and which networks and accounts can access them.
+    checks:
+    - Identify the affected JDENET feature and listener.
+    - Document reachable segments and permitted identities.
+    requires_refinement: false
+  network:
+    title: Network paths requiring refinement
+    question: These vulnerabilities involve network communication, but the specific access paths need
+      clarification. We need to identify the features and protocols in use and determine who can
+      reach or interact with them.
+    checks:
+    - Resolve generic TCP, multiple-protocol or unspecified paths into concrete features.
+    - Split this candidate group when features need different assessments.
+    - Document reachability, identities and per-CVE prerequisites.
+    requires_refinement: true
+  local:
+    title: Local execution and logon
+    question: These vulnerabilities involve local access or code execution on an affected system. We
+      need to identify who can log on or run code there, the permissions they have, and the
+      isolation controls between accounts or processes.
+    checks:
+    - Identify affected hosts, execution contexts and accounts.
+    - Document local code execution and logon permissions.
+    - Split distinct privilege boundaries when necessary.
+    requires_refinement: false
+  adjacent:
+    title: Adjacent network access
+    question: These vulnerabilities require access from a nearby physical or logical network segment. We
+      need to identify the affected systems and interfaces, and determine whether untrusted
+      devices can communicate with them from that segment.
+    checks:
+    - Identify affected interfaces and adjacent segments.
+    - Document network admission and segment controls.
+    requires_refinement: false
+  physical:
+    title: Physical device access
+    question: These vulnerabilities require physical access to an affected device or interface. We need
+      to identify the relevant hardware, who can access it, and which physical access controls
+      are in place.
+    checks:
+    - Identify affected hardware and physical interfaces.
+    - Document access controls and permitted operators.
+    requires_refinement: false
+  review:
+    title: Access path not clearly established
+    question: The available information does not yet establish a clear access path for these findings.
+      We need to review the advisory and clarify the deployment and access conditions before
+      selecting a more specific group.
+    checks:
+    - Review the advisory and component-specific guidance.
+    - Assign a more specific cohort only after documenting evidence.
+    requires_refinement: true
+extraction:
+  protocol_pattern: network access via (.+?) to compromise
+  access_vector:
+  - id: access-1
+    pattern: network access via .+? to compromise
+    value: N
+  - id: access-2
+    pattern: access to the physical communication segment[^.]*
+    value: A
+  - id: access-3
+    pattern: logon to the infrastructure[^.]*
+    value: L
+  - id: access-4
+    pattern: physical access to compromise
+    value: P
+  privileges:
+  - id: privileges-1
+    pattern: unauthenticated attacker
+    value: N
+  - id: privileges-2
+    pattern: low privileged attacker
+    value: L
+  - id: privileges-3
+    pattern: high privileged attacker
+    value: H
+  interaction:
+  - id: interaction-1
+    pattern: Successful attacks require human interaction
+    value: R
+rules:
+- id: oracle-web
+  when:
+    access_vector:
+    - N
+    protocol:
+    - http
+    - https
+    - http/2
+    - soap
+  cohort: web
+- id: oracle-tls
+  when:
+    access_vector:
+    - N
+    protocol:
+    - tls
+  cohort: tls
+- id: oracle-rpc
+  when:
+    access_vector:
+    - N
+    protocol:
+    - t3, iiop
+    - rmi
+    - corba
+  cohort: rpc
+- id: oracle-database
+  when:
+    access_vector:
+    - N
+    protocol:
+    - oracle net
+    - sql
+  cohort: database
+- id: oracle-directory
+  when:
+    access_vector:
+    - N
+    protocol:
+    - ldap
+  cohort: directory
+- id: oracle-saml
+  when:
+    access_vector:
+    - N
+    protocol:
+    - saml
+  cohort: saml
+- id: oracle-dns
+  when:
+    access_vector:
+    - N
+    protocol:
+    - dns
+  cohort: dns
+- id: oracle-mail
+  when:
+    access_vector:
+    - N
+    protocol:
+    - smtp
+  cohort: mail
+- id: oracle-proxy
+  when:
+    access_vector:
+    - N
+    protocol:
+    - socks5
+  cohort: proxy
+- id: oracle-ssh
+  when:
+    access_vector:
+    - N
+    protocol:
+    - ssh
+  cohort: ssh
+- id: oracle-jdenet
+  when:
+    access_vector:
+    - N
+    protocol:
+    - jdenet
+  cohort: jdenet
+- id: oracle-network
+  when:
+    access_vector:
+    - N
+  cohort: network
+- id: oracle-local
+  when:
+    access_vector:
+    - L
+  cohort: local
+- id: oracle-adjacent
+  when:
+    access_vector:
+    - A
+  cohort: adjacent
+- id: oracle-physical
+  when:
+    access_vector:
+    - P
+  cohort: physical
+fallback_cohort: review

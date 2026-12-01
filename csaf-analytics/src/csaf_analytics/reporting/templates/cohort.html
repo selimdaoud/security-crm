@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Oracle CPU · Risk cohort assessment</title>
+<style>@@asset:static/cohort.css@@</style></head><body>
+<header><div class="eyebrow">CSAF analytics / candidate risk cohorts</div><h1 id="title"></h1><div class="muted">Report generated: __GENERATION_TIMESTAMP__</div><p>Assess a shared deployment or exposure question, then review the individual CVEs. Cohorts are proposed from advisory evidence; customer exposure is unknown until assessed. Existing P1–P4 priorities are preserved.</p><div class="bar"><button id="memberships">Export filtered findings CSV</button><button id="product-filter">Filter products / versions</button><button id="product-filter-reset">Show all versions</button><span id="product-filter-summary" class="muted" role="status" aria-live="polite"></span><button id="pdf-export">Export selected products PDF</button><span id="date"></span></div></header>
+<section class="metrics" id="metrics" aria-label="Bundle totals"></section>
+<div class="layout"><nav id="cohorts" aria-label="Candidate cohorts"></nav><main class="panel">
+<div class="eyebrow">Shared assessment</div><h2 id="cohort-title"></h2><div id="cohort-meta" class="muted"></div><div class="question" id="question"></div><div id="refinement"></div><ul id="checks"></ul>
+<details class="report-help"><summary>How to read this report</summary>
+<p>Each group brings together vulnerabilities that may require the same checks, such as whether a network service is reachable or who can sign in to a server. The question at the top helps you decide what to check in your environment.</p>
+<ul>
+<li><strong>How groups are built:</strong> the report uses Oracle's descriptions and technical details about how an attacker could access the affected feature. Group membership is a starting point; individual vulnerabilities may need additional checks.</li>
+<li><strong>What this means for you:</strong> the report does not know which products you have installed, which features you use or who can reach them. A listed vulnerability does not by itself confirm exposure in your environment. Missing information is shown as unknown.</li>
+<li><strong>How to count CVEs:</strong> one vulnerability can affect several product families or belong to several groups. It appears in each relevant place, so adding group or family counts can count it more than once. The overall CVE total counts each vulnerability once.</li>
+<li><strong>Which products are included:</strong> entries that Oracle explicitly marks as not affected are excluded. The same CVE may still appear for other product versions that are affected or under investigation.</li>
+<li><strong>How current the priorities are:</strong> priorities and exploitation information come from the original report. This page does not refresh them automatically.</li>
+</ul><p id="provenance" class="muted"></p></details>
+<div class="filters"><label>Find CVE, product, version or component<input id="search" type="search" placeholder="Search within this cohort"></label><label>Source priority<select id="priority"><option value="">All priorities</option><option>P1</option><option>P2</option><option>P3</option><option>P4</option><option>Unranked</option></select></label><label>Product family<select id="family"><option value="">All families</option></select></label></div>
+<div id="results-meta" class="muted" role="status" aria-live="polite"></div><div id="results"></div>
+</main></div><footer class="muted">Candidate cohorts · <span id="rule-version"></span> · offline report · shared exposure does not imply a shared patch or mitigation.</footer>
+__PDF_DIALOG__
+<script id="data" type="application/json">__COHORT_DATA__</script><script>@@asset:static/cohort.js@@</script><script>__PDF_SCRIPT__</script></body></html>

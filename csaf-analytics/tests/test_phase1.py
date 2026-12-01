@@ -188,8 +188,106 @@ class Phase1Tests(unittest.TestCase):
                 (root / 'summary.json').write_text(json.dumps({'status': status}))
                 with patch.object(phase1, 'generate_phase1', return_value=root) as generate, contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(phase1.main(['--quiet']), code)
-                    self.assertEqual(generate.call_args.args[0], Path('.report/phase1'))
+                    self.assertEqual(generate.call_args.args[0], Path('phase1-reports'))
                     self.assertEqual(generate.call_args.kwargs['days'], 30)
+
+    def test_cohorts_are_opt_in_and_skipped_for_missing_advisories(self):
+        with patch.object(phase1, 'generate_cohort_report') as generator:
+            _, summary, _ = self.run_with(self.sources())
+            generator.assert_not_called()
+            self.assertFalse(summary['cohort_reports'])
+        with patch.object(phase1, 'generate_cohort_report') as generator:
+            _, summary, _ = self.run_with(self.sources(), days=1, cohort_reports=True)
+            generator.assert_not_called()
+            self.assertTrue(all(r['cohort_report']['status'] == 'not_generated' for r in summary['results'].values()))
+
+    def test_cohort_generation_for_each_bundle_and_custom_rules(self):
+        rules = Path('custom.yaml')
+        with patch.object(phase1, 'generate_cohort_report', return_value={'summary': {'cohorts': 2}}) as generator:
+            run, summary, processor = self.run_with(self.sources(), days=90, cohort_reports=True, cohort_rules=rules)
+        self.assertEqual(generator.call_count, 3)
+        self.assertEqual(processor.call_count, 3)
+        for call in generator.call_args_list:
+            bundle, destination, applied_rules = call.args
+            self.assertEqual(applied_rules, rules)
+            self.assertEqual(bundle.parent, destination.parent)
+            self.assertNotEqual(bundle, destination)
+            self.assertNotIn(bundle, destination.parents)
+        for result in summary['results'].values():
+            self.assertEqual(result['cohort_report']['status'], 'completed')
+            self.assertEqual(result['cohort_report']['summary']['cohorts'], 2)
+            self.assertTrue(result['cohort_report']['html'].endswith('/cohort-view.html'))
+
+    def test_cohort_failure_keeps_bundle_and_continues_other_types(self):
+        def generate(bundle, destination, rules):
+            if bundle.parent.name == 'cspu':
+                raise ValueError('invalid cohort rules')
+            return {'summary': {'cohorts': 1}}
+        with patch.object(phase1, 'generate_cohort_report', side_effect=generate) as generator:
+            run, summary, processor = self.run_with(self.sources(), days=90, cohort_reports=True)
+            failed = summary['results']['cspu']
+            self.assertTrue((run / failed['bundle'] / 'manifest.json').exists())
+        self.assertEqual(summary['status'], 'partial_failure')
+        self.assertEqual(failed['status'], 'cohort_failed')
+        self.assertEqual(failed['cohort_report']['status'], 'failed')
+        self.assertEqual(summary['results']['security-alert']['status'], 'completed')
+        self.assertEqual(generator.call_count, 3)
+
+    def test_cohort_skipped_after_bundle_processing_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping = self.sources()
+            with patch.object(phase1, '_http_bytes', side_effect=lambda url, *a, **kw: mapping[url]), patch.object(phase1, 'generate_phase0', side_effect=Phase0Error('failed')), patch.object(phase1, 'generate_cohort_report') as generator:
+                run = phase1.generate_phase1(Path(tmp), types=['cspu'], now=NOW, cohort_reports=True)
+            summary = json.loads((run / 'summary.json').read_text())
+        generator.assert_not_called()
+        self.assertEqual(summary['results']['cspu']['cohort_report']['status'], 'not_generated')
+
+    def test_real_cohorts_use_bundle_data_without_modifying_it(self):
+        mapping = self.sources()
+        with tempfile.TemporaryDirectory() as tmp:
+            def read_source(url, timeout):
+                return mapping[url], url.rsplit('/', 1)[1], url
+            with patch.object(phase1, '_http_bytes', side_effect=lambda url, *a, **kw: mapping[url]), patch.object(phase0, '_read_source', side_effect=read_source):
+                run = phase1.generate_phase1(Path(tmp), now=NOW, types=['cspu'], offline=True,
+                                             html_report=False, cohort_reports=True)
+            summary = json.loads((run / 'summary.json').read_text())
+            result = summary['results']['cspu']
+            self.assertEqual(summary['status'], 'completed', result['errors'])
+            bundle = run / result['bundle']
+            destination = run / result['cohort_report']['directory']
+            self.assertEqual({p.name for p in destination.iterdir()},
+                             {'cohort-view.html', 'cohort-data.json', 'cohort-memberships.csv', 'cohort-rules.yaml'})
+            self.assertFalse((bundle / 'report-cspunov2026.html').exists())
+            manifest = json.loads((bundle / 'manifest.json').read_text())
+            for key, name in manifest['files'].items():
+                self.assertEqual(hashlib.sha256((bundle / name).read_bytes()).hexdigest(), manifest['file_hashes'][key])
+            data = json.loads((destination / 'cohort-data.json').read_text())
+            self.assertEqual(data['batch_id'], manifest['batch_id'])
+            self.assertEqual(data['provenance']['report_data_sha256'], manifest['file_hashes']['report_data'])
+            self.assertEqual(result['cohort_report']['summary'], data['summary'])
+
+    def test_missing_cohort_dependency_is_reported_with_install_hint(self):
+        import builtins
+        original = builtins.__import__
+        def unavailable(name, *args, **kwargs):
+            if name == 'cohorts':
+                raise ModuleNotFoundError("No module named 'yaml'")
+            return original(name, *args, **kwargs)
+        with patch('builtins.__import__', side_effect=unavailable):
+            with self.assertRaisesRegex(Phase0Error, r"pip install.*cohorts"):
+                phase1.generate_cohort_report(Path('bundle'), Path('out'))
+
+    def test_cohort_cli_and_rules_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'summary.json').write_text('{"status":"completed"}')
+            with patch.object(phase1, 'generate_phase1', return_value=root) as generate, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(phase1.main(['--cohorts', '--cohort-rules', 'custom.yaml']), 0)
+            self.assertTrue(generate.call_args.kwargs['cohort_reports'])
+            self.assertEqual(generate.call_args.kwargs['cohort_rules'], Path('custom.yaml'))
+            with self.assertRaisesRegex(Phase0Error, 'requires cohort reporting'):
+                phase1.generate_phase1(root / 'unused', cohort_rules=Path('custom.yaml'))
+            self.assertFalse((root / 'unused').exists())
 
 
 if __name__ == '__main__':

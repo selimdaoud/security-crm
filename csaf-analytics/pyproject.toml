@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+cohorts = ["PyYAML>=6.0,<7"]
+
 [project.scripts]
 csaf-analytics = "csaf_analytics.cli:main"
 oracle-kev-report = "csaf_analytics.oracle_kev:main"
@@ -19,3 +22,6 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+csaf_analytics = ["rules/*.yaml", "reporting/templates/*.html", "reporting/static/*.css", "reporting/static/*.js"]

@@ -203,7 +203,7 @@ class Phase0Tests(unittest.TestCase):
         self.assertEqual(tier, 4)
         self.assertEqual(
             csaf_phase0._business_priority(tier),
-            ("P2", "Elevated Exploitation Signals"),
+            ("P2", "High Remediation Priority"),
         )
         self.assertEqual(
             reason,
@@ -221,7 +221,7 @@ class Phase0Tests(unittest.TestCase):
                 "scope_changed": True,
             }
         )
-        self.assertEqual(below_threshold_tier, 8)
+        self.assertEqual(below_threshold_tier, 9)
         self.assertEqual(
             csaf_phase0._business_priority(below_threshold_tier),
             ("P3", "Elevated Technical Exposure"),
@@ -310,7 +310,7 @@ class Phase0Tests(unittest.TestCase):
 
             report_data = json.loads((output / "report-data.json").read_text())
             self.assertEqual(report_data["schema_version"], 8)
-            self.assertEqual(report_data["prioritization_version"], 3)
+            self.assertEqual(report_data["prioritization_version"], 4)
             self.assertEqual(report_data["advisory"]["title"], "Oracle Test Advisory")
             self.assertEqual(report_data["kpis"]["affected_cves"], 1)
             self.assertEqual(report_data["kpis"]["affected_findings"], 1)
@@ -347,9 +347,9 @@ class Phase0Tests(unittest.TestCase):
             self.assertEqual(product["complete_vex_version_count"], 1)
             self.assertEqual(product["affected_cve_count"], 1)
             self.assertEqual(product["tier"], 6)
-            self.assertEqual(product["priority_code"], "P3")
+            self.assertEqual(product["priority_code"], "P2")
             self.assertEqual(
-                product["priority_label"], "Elevated Technical Exposure"
+                product["priority_label"], "High Remediation Priority"
             )
             self.assertEqual(product["pre_auth_cve_count"], 1)
             self.assertEqual(product["vex_cve_count"], 1)
@@ -597,6 +597,107 @@ class Phase0Tests(unittest.TestCase):
         self.assertEqual(affected["pre_auth"], 1)
         self.assertEqual(not_affected["cvss_score"], "")
         self.assertEqual(not_affected["cvss_source"], "")
+
+    def test_report_generation_timestamp_is_saved_time_in_utc(self):
+        self.assertEqual(csaf_phase0.format_report_timestamp("2026-11-03T12:34:56+01:00"), "2026-11-03 11:34:56 UTC")
+        self.assertEqual(csaf_phase0.format_report_timestamp("2026-11-03T11:34:56.123Z"), "2026-11-03 11:34:56 UTC")
+        self.assertEqual(csaf_phase0.format_report_timestamp(None), "Not recorded")
+        self.assertEqual(csaf_phase0.format_report_timestamp("invalid"), "Not recorded")
+        page = csaf_phase0.render_report_html({"execution_started_at": "2026-11-03T11:34:56Z"})
+        self.assertIn("Report generated <b>2026-11-03 11:34:56 UTC</b>", page)
+
+    def test_product_version_ranges_keep_the_source_display_label(self):
+        document = sample_csaf()
+        versions = document["product_tree"]["branches"][0]["branches"][0]["branches"]
+        versions[0]["category"] = "product_version_range"
+        versions[0]["name"] = ">=24.1.0|<=24.1.19"
+        versions[0]["product"]["name"] = "Oracle APEX Version 24.1.0-24.1.19"
+        rows = csaf_phase0.extract_findings(document, "test", "hash", "source.json", "")
+        affected = next(row for row in rows if row["status"] == "known_affected")
+        self.assertEqual(affected["product_version"], "Oracle APEX Version 24.1.0-24.1.19")
+
+    def test_product_descriptions_do_not_leak_components_or_cvss(self):
+        document = sample_csaf()
+        document["product_tree"] = {"full_product_names": [
+            {"product_id": "one", "name": "Product One"},
+            {"product_id": "two", "name": "Product Two"},
+            {"product_id": "three", "name": "Product Three"},
+        ]}
+        vulnerability = document["vulnerabilities"][0]
+        vulnerability["scores"] = []
+        vulnerability["product_status"] = {"known_affected": ["one", "two", "three"]}
+        vulnerability["notes"] = [
+            {"category": "description", "text": "Vulnerability in the Product One product of Oracle Test (component: Web (Jetty)). CVSS 3.1 Base Score 9.8. CVSS Vector: (CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H)."},
+            {"category": "description", "text": "Vulnerability in Product Two (component: Security (jackson-databind))."},
+        ]
+        rows = {row["product_id"]: row for row in csaf_phase0.extract_findings(document, "test", "abc", "test.json", "")}
+        self.assertEqual(rows["one"]["third_party_component"], "Jetty")
+        self.assertEqual(rows["one"]["cvss_score"], "9.8")
+        self.assertEqual(rows["two"]["third_party_component"], "jackson-databind")
+        self.assertEqual(rows["two"]["cvss_vector"], "")
+        self.assertEqual(rows["three"]["description"], "")
+        self.assertEqual(rows["three"]["third_party_component"], "")
+        self.assertEqual(rows["three"]["cvss_vector"], "")
+
+    def test_description_component_scope_and_ambiguity(self):
+        notes = [
+            {"category": "description", "text": f"Vulnerability in the Example product of Oracle Test (component: {component} (Library)). {detail}"}
+            for component, detail in [("Application Interface", "Network scenario."), ("Server Infrastructure", "Local scenario.")]
+        ]
+        vulnerability = {"notes": notes + [dict(notes[0])]}
+        selected = csaf_phase0._product_description(vulnerability, {"name": "Example", "full_name": "Example(Example_Application Interface) Version 1"})
+        self.assertIn("Application Interface", selected)
+        self.assertEqual(csaf_phase0._product_description(vulnerability, {"name": "Example"}), "")
+        self.assertEqual(csaf_phase0._product_description(vulnerability, {"name": "Example Extended"}), "")
+
+    def test_multiple_components_are_preserved_without_first_note_cvss_fallback(self):
+        document = sample_csaf()
+        texts = [
+            "Vulnerability in Oracle Database Server (component: Core (Cryptography)). Unauthenticated attacker with network access via HTTP to compromise Example. CVSS 3.1 Base Score 9.8. CVSS Vector: (CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H).",
+            "Vulnerability in Oracle Database Server (component: Microservices (pyca-cryptography)). Unauthenticated attacker with network access via HTTP to compromise Example.",
+        ]
+        vulnerability = document["vulnerabilities"][0]
+        vulnerability["notes"] = [{"category": "description", "text": text} for text in texts]
+        vulnerability["scores"] = []
+        rows = csaf_phase0.extract_findings(document, "test", "hash", "source.json", "")
+        row = next(r for r in rows if r["status"] == "known_affected")
+        self.assertEqual(json.loads(row["description_candidates"]), texts)
+        self.assertTrue(all(text in row["description"] for text in texts))
+        self.assertEqual(row["component_name"], "Core (Cryptography); Microservices (pyca-cryptography)")
+        self.assertEqual(row["cvss_vector"], "")
+        self.assertEqual(row["cvss_score"], "")
+        self.assertEqual(row["cvss_source"], "")
+
+    def test_description_matching_does_not_depend_on_note_order(self):
+        vulnerability = {"notes": [
+            {"category": "description", "text": "Vulnerability in Example (component: A). First."},
+            {"category": "description", "text": "Vulnerability in Other Example (component: B). Second."},
+        ]}
+        product = {"name": "Other Example"}
+        before = csaf_phase0._product_description(vulnerability, product)
+        vulnerability["notes"].reverse()
+        self.assertEqual(before, csaf_phase0._product_description(vulnerability, product))
+        self.assertIn("Second", before)
+
+    def test_oracle_description_variants_have_explicit_product_scope(self):
+        cases = [
+            ("Vulnerability in the MySQL Server, MySQL Cluster product of Oracle MySQL (component: Server (curl)).", {"name": "MySQL Cluster"}, "curl"),
+            ("Security-in-Depth issue in the Oracle Spatial and Graph (gdal) component of Oracle Database Server. This vulnerability cannot be exploited in the context of this product.", {"name": "Oracle Database Server", "full_name": "Oracle Database Server(Oracle Spatial and Graph (gdal)) Version 21.3"}, "gdal"),
+            ("Vulnerability in Oracle Java SE (component: Security). Supported versions that are affected are Oracle Java SE: 27; Oracle GraalVM for JDK: 21.0.12.1.", {"name": "Oracle GraalVM for JDK"}, ""),
+        ]
+        for text, product, library in cases:
+            with self.subTest(product=product):
+                selected = csaf_phase0._product_description({"notes": [{"category": "description", "text": text}]}, product)
+                self.assertEqual(selected, text)
+                self.assertEqual(csaf_phase0._component_values(selected)[1], library)
+
+    def test_product_version_disambiguates_notes_without_borrowing_score(self):
+        vulnerability = {"notes": [
+            {"category": "description", "text": f"Vulnerability in Example (component: Installer (Library)). The supported version that is affected is {version}. {detail}"}
+            for version, detail in [("1.0", "Local scenario."), ("2.0", "Network scenario.")]
+        ]}
+        self.assertIn("Local scenario", csaf_phase0._product_description(vulnerability, {"name": "Example", "full_name": "Example Version 1.0"}))
+        self.assertEqual(csaf_phase0._product_description(vulnerability, {"name": "Example", "full_name": "Example Version 3.0"}), "")
 
     def test_existing_execution_directory_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as temp:

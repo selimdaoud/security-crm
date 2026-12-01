@@ -13,3 +13,10 @@ var/input/
 
 # Phase 1 discovery snapshots and generated bundles.
 /.report/
+
+# Default Phase 1 generated reports.
+/phase1-reports/
+
+# Runtime paths and local environment used by the shared advisory generator.
+/var/
+.venv/

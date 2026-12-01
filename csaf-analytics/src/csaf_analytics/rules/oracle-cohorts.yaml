@@ -1,0 +1,337 @@
+# Concept v2: exposure questions, not protocol groups. First matching rule wins.
+# Role-specific groups require explicit description/component evidence.
+# Protocol v1 is preserved in oracle-cohorts-protocol-v1.yaml.
+schema_version: 2
+rule_version: 3
+cohorts:
+  incoming-no-auth:
+    title: Incoming service features without authentication
+    question: Some affected service features can accept requests without authentication. We need to
+      identify which of these features are deployed and which networks or remote systems can
+      reach them.
+    checks:
+    - Confirm that the specifically named receiving feature and version are deployed.
+    - Identify permitted source networks, peers and authentication controls.
+    - Check each CVE for required human action and other prerequisites.
+    requires_refinement: false
+  incoming-auth:
+    title: Incoming service features requiring privileges
+    question: Access to these affected service features requires privileges. We need to identify which
+      accounts can reach and use them, and which application permissions those accounts need.
+    checks:
+    - Identify the affected receiving feature and its permitted accounts.
+    - Review application permissions and network access together.
+    - Distinguish ordinary user permissions from highly privileged operations.
+    requires_refinement: false
+  incoming-context:
+    title: Incoming service features — authentication to clarify
+    question: These affected features receive requests from other systems. We need to establish which
+      features are deployed, who can reach them, and whether authentication or specific
+      privileges are required.
+    checks:
+    - The receiving role is identified, but required privileges are not established.
+    - Confirm authentication and allowed identities before reusing the assessment.
+    requires_refinement: true
+  administration:
+    title: Administration and management features
+    question: These vulnerabilities affect administration or management features. We need to identify
+      who can reach those features and who can perform the affected operations; an
+      administration feature may still be vulnerable without authentication.
+    checks:
+    - Confirm that the specifically identified management feature is enabled.
+    - Check network reachability, administrator identities and delegated rights.
+    - An administration feature can itself have an unauthenticated vulnerability.
+    requires_refinement: false
+  outbound:
+    title: Applications contacting other systems
+    question: These affected features connect to other systems or send requests to them. We need to
+      identify those connections and determine whether an attacker can influence the destination
+      or the remote system being contacted.
+    checks:
+    - Identify the affected client operation and permitted destinations.
+    - Review proxy and egress controls and any supplied URLs.
+    - Check whether the remote peer or response must be untrusted.
+    requires_refinement: false
+  client-content:
+    title: Client applications handling untrusted input
+    question: These vulnerabilities affect client applications that handle content or code from
+      untrusted remote sources. We need to identify the applications and their input sources,
+      and establish which user account and permissions they run under.
+    checks:
+    - Confirm the explicitly identified client feature and affected versions.
+    - Identify remote peers, content sources and sandbox or user context.
+    - Review any human action required for each CVE.
+    requires_refinement: false
+  untrusted-processing:
+    title: Features processing untrusted files, content or code
+    question: These affected features process files, content or code from untrusted sources. We need to
+      identify the processing feature, trace how input reaches it, and establish which account
+      and permissions it uses.
+    checks:
+    - Identify the actual parser, importer or execution feature; a library name alone is insufficient.
+    - Trace the input route and permitted sources.
+    - Separate features with different execution or privilege boundaries.
+    requires_refinement: false
+  network-human-action:
+    title: Network attacks requiring another person’s action
+    question: These network attacks require another person to take an action. We need to identify the
+      action and the people involved, then determine how an attacker could deliver the
+      triggering content or interaction to them.
+    checks:
+    - The network attack and human-action prerequisite are established; the client/server role may
+      still be unknown.
+    - Identify the specific action, the person involved and the source of the triggering input.
+    - Do not assume a browser or email client from the interaction metric alone.
+    requires_refinement: true
+  network-no-auth:
+    title: Network access without privileges — feature to clarify
+    question: Some network components are affected by these vulnerabilities. We need to identify which
+      components are accessible to an unprivileged attacker and determine whether they act as a
+      client, a server, or both.
+    checks:
+    - Identify the affected feature and whether it receives requests or initiates connections.
+    - Determine who can reach or influence the relevant peer or input.
+    - Unknown user-interaction requirements remain unknown.
+    requires_refinement: true
+  network-low-priv:
+    title: Network access with limited privileges — feature to clarify
+    question: These vulnerabilities require an attacker to have limited privileges when interacting with
+      an affected network feature. We need to identify the feature, the accounts with those
+      privileges, and the operations they can perform.
+    checks:
+    - Identify the affected feature and its client/server role.
+    - Map required application privileges to actual accounts and service identities.
+    - Check permitted network paths and CVE-specific actions.
+    requires_refinement: true
+  network-high-priv:
+    title: Network operations with high privileges — feature to clarify
+    question: These vulnerabilities require high privileges to perform an affected network operation. We
+      need to identify the operation, the feature that provides it, and the accounts that have
+      the required permissions.
+    checks:
+    - Identify the operation and the actual privileges required.
+    - Review privileged accounts and network access to that operation.
+    - High privileges alone do not prove an administration-interface vulnerability.
+    requires_refinement: true
+  network-context:
+    title: Network features — scenario to clarify
+    question: The advisory identifies network access as an attack path, but the scenario needs
+      clarification. We need to identify the affected feature, determine whether it acts as a
+      client or server, and establish the accounts, permissions and actions involved.
+    checks:
+    - Identify the feature and communication direction from vendor guidance.
+    - Resolve missing privileges and interaction requirements.
+    - Split this group once a reusable customer assessment can be justified.
+    requires_refinement: true
+  local:
+    title: Local execution and logon
+    question: These vulnerabilities involve local access or code execution on an affected system. We
+      need to identify who can log on or run code there, the permissions they have, and the
+      isolation controls between accounts or processes.
+    checks:
+    - Identify affected hosts, execution contexts and accounts.
+    - Document local code execution and logon permissions.
+    - Split distinct privilege boundaries when necessary.
+    requires_refinement: false
+  adjacent:
+    title: Adjacent network access
+    question: These vulnerabilities require access from a nearby physical or logical network segment. We
+      need to identify the affected systems and interfaces, and determine whether untrusted
+      devices can communicate with them from that segment.
+    checks:
+    - Identify affected interfaces and adjacent segments.
+    - Document network admission and segment controls.
+    requires_refinement: false
+  physical:
+    title: Physical device access
+    question: These vulnerabilities require physical access to an affected device or interface. We need
+      to identify the relevant hardware, who can access it, and which physical access controls
+      are in place.
+    checks:
+    - Identify affected hardware and physical interfaces.
+    - Document access controls and permitted operators.
+    requires_refinement: false
+  review:
+    title: Exposure scenario to clarify
+    question: The available information does not yet establish a clear exposure scenario for these
+      findings. We need to review the product guidance and clarify deployment, access and trust
+      conditions before assigning a more specific scenario.
+    checks:
+    - Review all product-specific descriptions and any structured attack metrics.
+    - Resolve missing or conflicting evidence before assigning a more specific scenario.
+    requires_refinement: true
+extraction:
+  protocol_pattern: network access via (.+?) to compromise
+  access_vector:
+  - id: access-1
+    pattern: network access via .+? to compromise
+    value: N
+  - id: access-2
+    pattern: access to the physical communication segment[^.]*
+    value: A
+  - id: access-3
+    pattern: logon to the infrastructure[^.]*
+    value: L
+  - id: access-4
+    pattern: physical access to compromise
+    value: P
+  privileges:
+  - id: privileges-1
+    pattern: unauthenticated attacker
+    value: N
+  - id: privileges-2
+    pattern: low privileged attacker
+    value: L
+  - id: privileges-3
+    pattern: high privileged attacker
+    value: H
+  interaction:
+  - id: interaction-1
+    pattern: Successful attacks require human interaction
+    value: R
+rules:
+- id: scenario-outbound
+  when:
+    access_vector:
+    - N
+    description_matches:
+    - \b(?:allows?|enables?|can trigger|can cause|can result in) (?:an? )?(?:server[- ]side request forgery|SSRF)\b
+    - \boutbound (?:HTTP|HTTPS|network) (?:requests?|connections?)\b
+    - \b(?:server|application) (?:makes|initiates|sends) (?:an? )?(?:HTTP|HTTPS) (?:request|connection)\b
+  cohort: outbound
+- id: scenario-client-input
+  when:
+    access_vector:
+    - N
+    description_matches:
+    - \bclients running sandboxed\b
+    - \bconnect(?:s|ing)? to (?:an? )?(?:malicious|untrusted|attacker-controlled) (?:server|website)\b
+    - \bclient (?:receives|processes|opens) (?:an? )?(?:malicious|untrusted|attacker-controlled)
+      (?:response|content|document)\b
+  cohort: client-content
+- id: scenario-management-description
+  when:
+    access_vector:
+    - N
+    description_matches:
+    - \b(?:administration|management|admin) (?:interface|console|endpoint)\b
+  cohort: administration
+- id: scenario-management-component
+  when:
+    access_vector:
+    - N
+    component_matches:
+    - ^(?:Administration Console|Management Console|Admin Console|Web Admin Console|PsAdmin)\b
+  cohort: administration
+- id: scenario-untrusted-processing
+  when:
+    access_vector:
+    - N
+    description_matches:
+    - \bload and run untrusted code\b
+    - \b(?:process(?:es|ing)?|pars(?:e|es|ing)|load(?:s|ing)?|open(?:s|ing)?) (?:an? |the )?(?:untrusted|malicious|attacker-controlled)
+      (?:files?|documents?|content|data|code|images?|archives?)\b
+  cohort: untrusted-processing
+- id: scenario-incoming-description-no-auth
+  when:
+    access_vector:
+    - N
+    privileges:
+    - N
+    description_matches: &id001
+    - \binbound (?:HTTP|HTTPS|network) (?:requests?|connections?|traffic)\b
+    - \b(?:HTTP listener|HTTP request handling|server-side request processing)\b
+    - \b(?:send|submit)(?:s|ting)? (?:malicious |crafted )?requests? to (?:the )?(?:server|service|endpoint)\b
+  cohort: incoming-no-auth
+- id: scenario-incoming-description-auth
+  when:
+    access_vector:
+    - N
+    privileges:
+    - L
+    - H
+    description_matches: *id001
+  cohort: incoming-auth
+- id: scenario-incoming-description-unknown
+  when:
+    access_vector:
+    - N
+    privileges:
+    - unknown
+    description_matches: *id001
+  cohort: incoming-context
+- id: scenario-incoming-component-no-auth
+  when:
+    access_vector:
+    - N
+    privileges:
+    - N
+    component_matches: &id002
+    - ^(?:HTTP Server|HTTP Listener|Servlet Container|REST Endpoint|REST API)\b
+  cohort: incoming-no-auth
+- id: scenario-incoming-component-auth
+  when:
+    access_vector:
+    - N
+    privileges:
+    - L
+    - H
+    component_matches: *id002
+  cohort: incoming-auth
+- id: scenario-incoming-component-unknown
+  when:
+    access_vector:
+    - N
+    privileges:
+    - unknown
+    component_matches: *id002
+  cohort: incoming-context
+- id: scenario-network-human-action
+  when:
+    access_vector:
+    - N
+    interaction:
+    - R
+  cohort: network-human-action
+- id: scenario-network-no-auth
+  when:
+    access_vector:
+    - N
+    privileges:
+    - N
+  cohort: network-no-auth
+- id: scenario-network-low-priv
+  when:
+    access_vector:
+    - N
+    privileges:
+    - L
+  cohort: network-low-priv
+- id: scenario-network-high-priv
+  when:
+    access_vector:
+    - N
+    privileges:
+    - H
+  cohort: network-high-priv
+- id: scenario-network-context
+  when:
+    access_vector:
+    - N
+  cohort: network-context
+- id: scenario-local
+  when:
+    access_vector:
+    - L
+  cohort: local
+- id: scenario-adjacent
+  when:
+    access_vector:
+    - A
+  cohort: adjacent
+- id: scenario-physical
+  when:
+    access_vector:
+    - P
+  cohort: physical
+fallback_cohort: review

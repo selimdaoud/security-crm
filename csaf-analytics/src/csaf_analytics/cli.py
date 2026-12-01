@@ -9,6 +9,9 @@ def main(argv=None):
     if args and args[0] == "phase1":
         from .phase1 import main as phase1_main
         return phase1_main(args[1:])
+    if args and args[0] == "cohorts":
+        from .cohorts import main as cohorts_main
+        return cohorts_main(args[1:])
     return report_main(args)
 
 

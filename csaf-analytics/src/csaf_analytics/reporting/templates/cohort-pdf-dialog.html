@@ -1,0 +1,10 @@
+
+<dialog class="pdf-product-dialog" id="pdf-product-dialog" aria-labelledby="pdf-picker-title">
+<div class="pdf-picker-heading"><div><h2 id="pdf-picker-title">Filter and export products / versions</h2><p class="muted">Choose whole products or individual version ranges. Apply the selection to the report, or generate its PDF across all matching cohorts.</p></div><button type="button" id="pdf-picker-close" aria-label="Close product selection">Close</button></div>
+<label>Find a product or version<input id="pdf-product-search" type="search" placeholder="Product, version range or family"></label>
+<div class="pdf-picker-tools"><button type="button" id="pdf-select-all">Select all versions</button><button type="button" id="pdf-select-shown">Select shown versions</button><button type="button" id="pdf-clear">Clear selection</button></div>
+<div id="pdf-product-list" class="pdf-product-list"></div>
+<div class="pdf-picker-actions"><strong id="pdf-selection-count" role="status" aria-live="polite"></strong><div class="bar"><button type="button" id="product-filter-apply">Apply filter</button><button type="button" id="pdf-generate" class="pdf-generate" disabled>Generate PDF</button></div></div>
+<p class="muted">PDF includes the selected product/version groups across all their cohorts, with descriptions, CVSS scores and vectors. CSV includes the matching findings in the open cohort. Your browser opens the print dialog: choose <strong>Save as PDF</strong>.</p>
+<p id="pdf-picker-status" role="status" aria-live="polite"></p>
+</dialog>

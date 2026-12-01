@@ -12,3 +12,10 @@ csaf-analytics/osint/data/product_watch.db
 csaf-analytics/case-management/state/
 csaf-analytics/case-management/output/
 csaf-analytics/case-management/published/
+
+# Clean developer environments and generated reports at repository root.
+/.venv/
+/phase1-reports/
+/.report/
+/build/
+/dist/

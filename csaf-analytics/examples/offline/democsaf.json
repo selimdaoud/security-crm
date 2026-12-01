@@ -1,0 +1,159 @@
+{
+  "document": {
+    "category": "csaf_security_advisory",
+    "csaf_version": "2.0",
+    "title": "DEMO ONLY \u2014 Synthetic onboarding advisory",
+    "publisher": {
+      "name": "Example Vendor (synthetic)",
+      "category": "vendor",
+      "namespace": "https://example.invalid"
+    },
+    "tracking": {
+      "id": "democsaf",
+      "version": "1",
+      "status": "final",
+      "initial_release_date": "2026-01-01T00:00:00Z",
+      "current_release_date": "2026-01-01T00:00:00Z"
+    },
+    "references": [
+      {
+        "category": "self",
+        "summary": "Synthetic fixture; no real advisory",
+        "url": "https://example.invalid/democsaf.json"
+      }
+    ]
+  },
+  "product_tree": {
+    "branches": [
+      {
+        "category": "product_family",
+        "name": "Example Products",
+        "branches": [
+          {
+            "category": "product_name",
+            "name": "Example Identity Service",
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "1.0",
+                "product": {
+                  "product_id": "identity-1",
+                  "name": "Example Identity Service Version 1.0"
+                }
+              }
+            ]
+          },
+          {
+            "category": "product_name",
+            "name": "Example Identity Service",
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "2.0",
+                "product": {
+                  "product_id": "identity-2",
+                  "name": "Example Identity Service Version 2.0"
+                }
+              }
+            ]
+          },
+          {
+            "category": "product_name",
+            "name": "Example Job Runner",
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "1.0",
+                "product": {
+                  "product_id": "worker-1",
+                  "name": "Example Job Runner Version 1.0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "vulnerabilities": [
+    {
+      "cve": "CVE-2099-0001",
+      "notes": [
+        {
+          "category": "description",
+          "text": "Vulnerability in the Example Identity Service product of Example Products (component: Admin Console). Easily exploitable vulnerability allows unauthenticated attacker with network access via HTTP to compromise Example Identity Service. Synthetic fixture only."
+        }
+      ],
+      "product_status": {
+        "known_affected": [
+          "identity-1"
+        ],
+        "known_not_affected": [
+          "identity-2"
+        ]
+      },
+      "scores": [
+        {
+          "products": [
+            "identity-1"
+          ],
+          "cvss_v3": {
+            "baseScore": 9.8,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+          }
+        }
+      ],
+      "flags": [
+        {
+          "label": "component_not_present",
+          "product_ids": [
+            "identity-2"
+          ]
+        }
+      ],
+      "remediations": [
+        {
+          "category": "vendor_fix",
+          "url": "https://example.invalid/patch/identity",
+          "product_ids": [
+            "identity-1"
+          ]
+        }
+      ]
+    },
+    {
+      "cve": "CVE-2099-0002",
+      "notes": [
+        {
+          "category": "description",
+          "text": "Vulnerability in the Example Job Runner product of Example Products (component: Local Job Loader). Easily exploitable vulnerability allows low privileged attacker with logon to the infrastructure where Example Job Runner executes to compromise Example Job Runner. Synthetic fixture only."
+        }
+      ],
+      "product_status": {
+        "known_affected": [
+          "worker-1"
+        ]
+      },
+      "scores": [
+        {
+          "products": [
+            "worker-1"
+          ],
+          "cvss_v3": {
+            "baseScore": 7.8,
+            "vectorString": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+          }
+        }
+      ],
+      "remediations": [
+        {
+          "category": "vendor_fix",
+          "url": "https://example.invalid/patch/worker",
+          "product_ids": [
+            "worker-1"
+          ]
+        }
+      ]
+    }
+  ]
+}

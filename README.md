@@ -1,80 +1,93 @@
 # Security CRM
 
-Security CRM is an Oracle APEX application for managing a security customer
-base, portfolio, and security advisories. The repository also contains an
-independent Python component that converts Oracle CSAF advisories into analysis
-datasets and standalone HTML reports.
+Security CRM contains an Oracle APEX security-advisory application and independent
+Python tools for CSAF extraction, enrichment, prioritization and cohort reports.
+The Python reports run without Oracle Database or APEX.
 
-## Repository layout
+## First successful run
+
+Requirements: Python 3.10+ and a browser. Install Node.js to run all JavaScript
+checks; it is not needed to open generated reports. Run these commands from the
+repository root:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e './csaf-analytics[cohorts]'
+.venv/bin/python scripts/demo_reports.py
+```
+
+Installation may download Python packages. The demo itself is entirely offline:
+it uses synthetic CSAF, EPSS, KEV and NVD inputs, checks the expected results, and
+prints the location of `demo-summary.json` with the two HTML report paths. Its
+expected outcome is **2 affected CVEs, 2 affected findings, 2 cohorts, one P1 and
+one P2**. A third finding is explicitly not affected and is excluded from cohorts.
+The demo uses a fixed synthetic observation time and writes a new run directory
+each time. No credentials or real vulnerability data are required.
+
+```sh
+# Offline regression suite; Node.js enables the browser-code checks.
+.venv/bin/python -m unittest discover -s csaf-analytics/tests -v
+```
+
+For wheel building and a clean installed-package check, follow
+[CONTRIBUTING.md](CONTRIBUTING.md). The [synthetic fixture guide](csaf-analytics/examples/offline/README.md)
+describes every input and expected output.
+
+## Published command-line tools
+
+```sh
+.venv/bin/csaf-analytics --help
+.venv/bin/csaf-analytics report --help
+.venv/bin/csaf-analytics phase1 --help
+.venv/bin/csaf-analytics cohorts --help
+.venv/bin/csaf-analytics kev --help
+.venv/bin/csaf-analytics ledger --help
+```
+
+Phase 0 processes one advisory. Phase 1 discovers the latest CPU, CSPU and Security
+Alert initially published in the last N days and calls the same generator:
+
+```sh
+# Live Oracle discovery and threat enrichment: requires network access.
+.venv/bin/csaf-analytics phase1 --days 30 --cohorts
+```
+
+Phase 1 defaults to `phase1-reports/<timestamp>_<run-id>/` relative to the working
+directory. Override it with `--output-dir`. `--cohorts` generates a sibling cohort
+report for each newly generated advisory bundle. `--offline` disables online
+**enrichment only**; Phase 1 discovery and CSAF downloads still require the network.
+For a fully offline first run, use the demo above. NVD live enrichment uses
+`NVD_API_KEY` from the environment; never put API keys in repository files.
+
+See the [analytics guide](csaf-analytics/README.md) for all report options and
+[cohort guide](csaf-analytics/docs/risk-cohort-view.md) for filtering and PDF/CSV
+exports. Reports are fixed snapshots of their data and applied policy.
+
+## Repository structure
 
 | Path | Purpose |
 | --- | --- |
-| [`apex/`](apex/) | APEX application exports, shared static assets, and page components |
-| [`database/sed-dashboard/`](database/sed-dashboard/) | Ordered SQL installation and validation scripts for the APEX application |
-| [`csaf-analytics/`](csaf-analytics/) | Python CSAF processing, enrichment, report generation, and APEX import design |
-| [`docs/`](docs/) | Product, architecture, operations, and historical handoff documentation |
+| `csaf-analytics/src/csaf_analytics/` | Shared extraction, enrichment, priorities, orchestration and report rendering |
+| `csaf-analytics/tests/` | Offline Python and Node-backed behavior tests |
+| `csaf-analytics/examples/offline/` | Small, synthetic onboarding inputs and expected results |
+| `scripts/demo_reports.py` | Offline advisory/cohort generation and verification |
+| `apex/` | APEX source fragments and application exports; separate manual deployment |
+| `database/` | Ordered Oracle installation and validation scripts |
+| `docs/` | Product, architecture, development and operational documentation |
 
-## Where to start
+[Baseline scope](docs/development/baseline-scope.md) identifies supported tools,
+legacy areas and local-only features deferred from this baseline. Do not assume a
+feature exists in the checkout because it exists in another developer's workspace.
 
-- For the current product scope, read [`docs/product/mvp.md`](docs/product/mvp.md).
-- For the APEX application artifacts, read [`apex/README.md`](apex/README.md).
-- For database setup, read [`database/README.md`](database/README.md).
-- For CSAF report generation and import, read
-  [`csaf-analytics/README.md`](csaf-analytics/README.md).
-- For all other documents, use [`docs/README.md`](docs/README.md).
+## More documentation
 
-## Phase 1: latest Oracle advisories within N days
+- [Contributor setup, tests and builds](CONTRIBUTING.md)
+- [Agent instructions](AGENTS.md)
+- [Source and runtime layout](csaf-analytics/docs/repository-layout.md)
+- [Report data and priority policy contract](csaf-analytics/docs/report-data-schema.md)
+- [APEX artifacts](apex/README.md) and [database scripts](database/README.md)
+- [Documentation index](docs/README.md)
 
-Phase 1 discovers the latest CPU, CSPU and Security Alert initially published
-within the last N days, then runs the existing Phase 0 extraction and enrichment
-for each selected advisory. From the repository root:
-
-```sh
-csaf-analytics/.venv/bin/python csaf-analytics/csaf_phase1.py --days 30
-# Include the corresponding cohort report for every new advisory bundle:
-csaf-analytics/.venv/bin/python csaf-analytics/csaf_phase1.py --days 30 --cohorts
-# Equivalent unified command:
-csaf-analytics/.venv/bin/csaf-analytics phase1 --days 30 --cohorts
-# Limit advisory types or override the output directory:
-csaf-analytics/.venv/bin/csaf-analytics phase1 --days 90 \
-  --types cpu cspu --output-dir phase1-reports/quarter
-```
-
-Defaults are **30 days**, all three advisory types, and
-`phase1-reports/<UTC-timestamp>_<run-id>/` relative to the current working
-directory. Each run contains `summary.json`, the discovery index snapshot and
-separate Phase 0 bundles for the selected types. These bundles can be passed to
-`cohort_report.py`. With `--cohorts`, Phase 1 invokes the existing cohort generator
-for each new bundle and writes its four output files into a sibling
-`<phase0-batch>_cohorts/` directory. This uses the optional `cohorts` dependency
-installed by the quick-start command. Use `--cohort-rules custom.yaml` with
-`--cohorts` to override the default catalogue. Phase 1 does not merge advisories.
-
-Selection uses the CSAF initial publication date in an inclusive rolling UTC
-window. A recent revision of an older advisory does not make it newly eligible.
-Only final publications with an already-released current revision are selected.
-A type with no publication in the window is recorded explicitly and is not an
-error. Discovery or processing failures return exit code 1 while allowing other
-types to complete; a candidate discovery failure does not silently select an
-older advisory. The summary retains selected revisions, source hashes, bundle
-paths, enrichment statuses and errors. Requested cohort reports have their own
-status, HTML path and counts in the summary. A cohort failure preserves the
-advisory bundle, allows other types to continue and returns exit code 1. Without
-`--cohorts`, cohort generation remains disabled.
-
-Phase 0 enrichment options are supported, including local EPSS/KEV/NVD files,
-`--timeout`, `--retries` and `--no-html-report` (advisory HTML only; explicitly
-requested cohort HTML is still generated). `--offline` disables online
-enrichment only: discovery and CSAF downloads still require network access.
-See the [Phase 1 guide](csaf-analytics/README.md#phase-1-latest-of-each-type-within-n-days)
-for full behaviour and output details.
-
-## Repository conventions
-
-- Documentation and file names are in English.
-- `apex/static/dashboard.css` is the editable source for the shared dashboard
-  stylesheet. Copies inside an APEX export are snapshots of the exported app.
-- `apex/exports/sed-dashboard-2/` is the current full split APEX export.
-- `apex/exports/legacy/` contains older exports kept only for comparison.
-- Generated CSAF inputs and outputs live under `csaf-analytics/var/` and are not
-  source code.
+Generated data, environments and report output must remain outside source commits.
+The APEX shared stylesheet source is `apex/static/dashboard.css`; exported files
+are snapshots. APEX/database deployment is not part of the Python build.

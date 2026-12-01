@@ -1,0 +1,16 @@
+{
+  "vulnerabilities": [
+    {
+      "cve": {
+        "id": "CVE-2099-0001",
+        "references": []
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2099-0002",
+        "references": []
+      }
+    }
+  ]
+}

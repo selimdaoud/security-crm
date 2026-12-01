@@ -1,43 +1,21 @@
-# Development Guide
+# Development guide
 
-## Requirements
+Use [CONTRIBUTING.md](../../CONTRIBUTING.md) as the maintained source for setup,
+offline tests, wheel building and clean installed-package verification. Commands
+there run from the repository root. The [offline example](../examples/offline/README.md)
+generates both reports from small synthetic inputs without network access.
 
-- Python 3.10 or later
-- No runtime third-party packages
-- Network access only for live enrichment tests or manual report generation
+The package supports Python 3.10+ and uses the standard library for the core
+advisory pipeline; cohort generation requires the optional PyYAML extra. Node.js
+is required to execute the JavaScript behavior/syntax checks rather than skip them.
 
-## Local setup
+`phase0.py` is the orchestrator. Extraction, network access, enrichment, priority
+and aggregation logic, and rendering are separate modules. Templates and static
+assets are packaged resources. See [the layout guide](repository-layout.md) and
+[baseline scope](../../docs/development/baseline-scope.md) before relying on
+workspace-specific migration tools or unpublished commands.
 
-```bash
-python3 -m pip install -e .
-```
-
-The source-tree alternative requires no installation:
-
-```bash
-PYTHONPATH=src python3 -m csaf_analytics --help
-```
-
-## Tests
-
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-Tests use temporary directories and local fixtures. They must not require
-Oracle Database or external network access.
-
-## Repository conventions
-
-- Code, documentation, comments, logs, and file names are written in English.
-- Generated bundles belong under `var/output/` and are not committed.
-- Test fixtures must be minimal and contain no sensitive data.
-- Database changes are added as ordered migration scripts.
-- File moves and functional changes should be reviewed separately when
-  practical.
-
-## Current implementation
-
-`src/csaf_analytics/phase0.py` intentionally preserves the original Phase 0
-implementation during the repository reorganization. A later refactor will
-extract focused modules without changing the CLI or file contracts.
+Keep English identifiers and documentation, synthetic test fixtures, immutable
+report snapshots and ordered database migrations. Read [AGENTS.md](../../AGENTS.md)
+for additional coding and evidence-handling conventions. No CI, formatter or
+YAML-driven priority-policy migration is introduced by this baseline.

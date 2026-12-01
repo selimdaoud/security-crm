@@ -164,9 +164,8 @@ print template.
 product/version pairs plus the current text, priority and family filters. It
 includes CVSS score and vector columns and is disabled when no findings match.
 
-The four animation prototypes expose the same filter/export controls in their
-main toolbar and assessment window. The pre-PDF reference report remains in
-`cohort-view-before-pdf.html` alongside the current report.
+Historical prototype snapshots, when available in a developer workspace, are not
+required for the published report or its filter/export controls.
 
 Hover over a CVSS 3.0 or 3.1 vector parameter, or focus it with the keyboard,
 to see its full metric name and value (for example, `AV:N` means
@@ -217,37 +216,18 @@ explicitly describe unauthenticated HTTP network access. In the scenario
 experiment they share the provisional network-without-privileges cohort because
 the actual feature role is not established; the legacy catalogue assigns web. Neither has a supplied CVSS score/vector; those fields remain missing.
 
-## Animation proposals
+## Historical animation proposals
 
-Generate four separate interactive prototypes and a comparison page from the
-existing report, without modifying it:
-
-```sh
-python3 csaf-analytics/preview_cohort_animations.py \
-  csaf-analytics/var/reports/cohorts-cpuoct2026/cohort-view.html \
-  --output-dir csaf-analytics/var/reports/cohorts-cpuoct2026/animations
-```
-
-Open `animations/index.html` to compare card expansion, a side panel, a centered
-spotlight and a rising workspace. Each standalone HTML file starts with the
-cohort cards in the center. Selecting a card opens the current assessment and
-its product-family/CVE drill-down; closing it restores the selector and keyboard
-focus. Use the back button, Escape or a click outside the window to close it.
-These prototypes do not add a customer-assessment form.
-
-The original report's data, typography, colors, exports and tooltips are reused.
-The generator records the original HTML's SHA-256 and verifies that it remains
-unchanged. It requires only the Python standard library. The prototypes target
-modern browsers with native dialog and Web Animations support; manual popovers
-keep the card-expansion clone above the modal. Reduced-motion preferences skip
-the transitions. Automated checks cover JavaScript syntax and open/close state
-transitions; browser rendering and native focus behavior require visual review.
+Animation prototypes described in earlier workspace notes are not part of this
+published baseline. There is no supported `preview-cohorts` command or animation
+launcher here. See the [baseline scope](../../docs/development/baseline-scope.md)
+for the separate integration decision. Standard cohort filtering and exports
+remain available without those prototypes.
 
 ## Editable report assets
 
 HTML templates, CSS and JavaScript are under
 `src/csaf_analytics/reporting/templates/` and `reporting/static/`. Python loads
 these package resources and embeds them into the standalone report; editing
-assets takes effect at generation time. The motion experiment is under
-`src/csaf_analytics/experiments/`. Legacy launchers remain available. See the
-[layout guide](repository-layout.md) for canonical paths and migration commands.
+assets takes effect at generation time. Legacy report launchers remain available.
+See the [layout guide](repository-layout.md) for published source and runtime paths.

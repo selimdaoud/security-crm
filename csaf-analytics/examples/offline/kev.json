@@ -1,0 +1,11 @@
+{
+  "title": "SYNTHETIC TEST DATA; not the CISA catalogue",
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2099-0002",
+      "dateAdded": "2026-01-01",
+      "dueDate": "2026-01-22",
+      "knownRansomwareCampaignUse": "Unknown"
+    }
+  ]
+}

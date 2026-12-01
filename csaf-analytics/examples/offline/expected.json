@@ -1,0 +1,12 @@
+{
+  "schema_version": 8,
+  "prioritization_version": 4,
+  "findings": 3,
+  "affected_findings": 2,
+  "affected_cves": 2,
+  "cohorts": 2,
+  "priorities": {
+    "CVE-2099-0001": "P2",
+    "CVE-2099-0002": "P1"
+  }
+}

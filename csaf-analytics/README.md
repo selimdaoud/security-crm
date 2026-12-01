@@ -3,7 +3,8 @@
 CSAF Analytics converts an OASIS CSAF 2.0 advisory into row-level findings,
 time-stamped threat enrichment, a versioned report model, and a standalone HTML
 report. The generator has no Oracle or APEX dependency and uses only the Python
-standard library.
+standard library for the core advisory pipeline. Cohort generation requires the
+optional PyYAML dependency (`[cohorts]`).
 
 Online enrichment supports:
 
@@ -49,8 +50,8 @@ python3 csaf_phase1.py --days 90 --types cpu cspu --output-dir phase1-reports/qu
 
 The default is **30 days**, all three types (`cpu`, `cspu`, `security-alert`), and
 `phase1-reports/` relative to the current working directory. Phase 1 deliberately
-uses this default rather than the Phase 0 runtime `var/` tree or the global
-`--data-dir` setting; use `--output-dir` to override it. Each invocation creates
+uses this default independently of the Phase 0 runtime tree; use `--output-dir`
+to override it. Each invocation creates
 an independent timestamped run:
 
 ```text
@@ -122,30 +123,27 @@ The original `csaf_phase0.py --url ...` workflow remains available.
 
 ## Quick start
 
-Python 3.10 or later is required.
+From the repository root, use the [root quick start](../README.md#first-successful-run)
+and [contributor commands](../CONTRIBUTING.md). The following commands assume
+this component directory is the working directory:
 
-```bash
-python3 -m pip install -e .
-csaf-analytics \
-  --url https://www.oracle.com/docs/tech/security-alerts/cpujul2026csaf.json \
-  --output-dir var/output
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[cohorts]'
+.venv/bin/csaf-analytics --help
+.venv/bin/python ../scripts/demo_reports.py
 ```
 
-Without installing the package:
+The demo uses only the committed synthetic inputs, requires no API keys or live
+feeds, and verifies its expected priorities and counts. Its default output parent
+is `var/reports/demo/` in this component. Use `--output-dir DIR` to override it.
 
-```bash
-PYTHONPATH=src python3 -m csaf_analytics \
-  --url https://www.oracle.com/docs/tech/security-alerts/cpujul2026csaf.json \
-  --output-dir var/output
-```
-
-The original command remains available during the repository transition:
-
-```bash
-python3 csaf_phase0.py \
-  --url https://www.oracle.com/docs/tech/security-alerts/cpujul2026csaf.json \
-  --output-dir var/output
-```
+Published commands are `report`, `phase1`, `cohorts`, `kev` and `ledger`.
+`COMMAND --help` documents each command. Legacy `csaf_phase0.py --url ...` and
+`csaf-analytics --url ...` invocations remain supported. Report generation from a
+real URL requires network access even with `--offline`, which disables online
+enrichment only. See the [baseline scope](../docs/development/baseline-scope.md)
+for local-only features and historical experiments excluded from this checkout.
 
 ## Standalone Oracle KEV report
 

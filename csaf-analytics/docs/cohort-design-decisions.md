@@ -244,3 +244,12 @@ les limites exactes du retour arrière.
 Cette réorganisation ne change pas la taxonomie ni les règles. Les sorties
 HTML de référence sont comparées octet par octet, en plus des tests fonctionnels
 et des contrôles de hashes des bundles sources.
+
+
+## Published baseline availability
+
+The workspace migration and animation history above is retained for context.
+Those local tools are not part of the published clean-clone baseline. The
+[layout guide](repository-layout.md) describes the actual available paths; the
+[scope inventory](../../docs/development/baseline-scope.md) records deferred tools.
+No historical migration command or compatibility symlink is required for setup.

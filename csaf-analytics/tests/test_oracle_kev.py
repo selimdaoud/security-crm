@@ -266,26 +266,21 @@ class OracleKevTests(unittest.TestCase):
             self.assertEqual(report["kevs"][0]["epss_percentile"], 0.9876)
             self.assertEqual(report["sources"]["epss"]["scores"], 1)
             rendered = (output / "report-oracle-kev.html").read_text()
-            self.assertIn("CISA KEV for Oracle Products", rendered)
+            self.assertIn("KEV/EPSS Exposure for Oracle Products", rendered)
             self.assertIn("CVE-2026-21962", rendered)
             self.assertNotIn("CISA due", rendered)
             self.assertNotIn("Past CISA due date", rendered)
             self.assertNotIn("Required action", rendered)
-            self.assertIn("KEV added ↓", rendered)
-            self.assertIn("Publish → KEV", rendered)
+            self.assertIn("KEV added", rendered)
+            self.assertIn("Top priorities", rendered)
+            self.assertIn("CRITICAL", rendered)
+            self.assertIn("IMPORTANT", rendered)
             self.assertIn("EPSS", rendered)
             self.assertIn('"epss":0.1234', rendered)
-            self.assertIn("Added in 90 days", rendered)
-            self.assertIn("Added in 1 year", rendered)
-            self.assertIn("Added in last 1 year", rendered)
+            self.assertIn('"risk_tier":"CRITICAL"', rendered)
             self.assertNotIn("Added in 60 days", rendered)
-            self.assertNotIn("Added in 30 days", rendered)
-            self.assertIn(
-                'name="kev-age-window" value="90" checked', rendered
-            )
-            self.assertIn('name="kev-age-window" value="365"', rendered)
-            self.assertIn('data-age="${r.days_since_added}"', rendered)
             self.assertIn('<meta name="new90D" content="1">', rendered)
+            self.assertIn('<meta name="critical" content="1">', rendered)
             self.assertNotIn("</script><script>alert(1)</script>", rendered)
             self.assertIn("<\\/script><script>alert(1)<\\/script>", rendered)
             self.assertEqual(
@@ -332,6 +327,118 @@ class OracleKevTests(unittest.TestCase):
         args = oracle_kev._parser().parse_args(["-d", "published"])
 
         self.assertEqual(args.publish_dir, Path("published"))
+
+
+class EpssSelectionTests(unittest.TestCase):
+    def test_old_kev_kept_only_when_epss_reaches_threshold(self) -> None:
+        rows = [
+            {"cve": "CVE-A", "in_window": True, "epss": 0.01},
+            {"cve": "CVE-B", "in_window": False, "epss": 0.99999},
+            {"cve": "CVE-C", "in_window": False, "epss": 0.5},
+            {"cve": "CVE-D", "in_window": False, "epss": None},
+        ]
+        kept = oracle_kev.select_by_epss(rows, 0.9)
+        self.assertEqual([r["cve"] for r in kept], ["CVE-A", "CVE-B"])
+        self.assertEqual(kept[1]["inclusion"], "high_epss")
+        self.assertEqual(kept[0]["inclusion"], "recent_kev")
+
+    def test_disabled_threshold_keeps_window_only(self) -> None:
+        rows = [
+            {"cve": "CVE-A", "in_window": True, "epss": 0.01},
+            {"cve": "CVE-B", "in_window": False, "epss": 0.99999},
+        ]
+        kept = oracle_kev.select_by_epss(rows, None)
+        self.assertEqual([r["cve"] for r in kept], ["CVE-A"])
+
+
+class RiskTierTests(unittest.TestCase):
+    def test_tiers_and_ranking(self) -> None:
+        def row(cve, days, epss, ransom="Unknown"):
+            return {"cve": cve, "days_since_added": days, "epss": epss,
+                    "ransomware": ransom, "date_added": f"2026-01-{days % 28 + 1:02d}"}
+        rows = [
+            row("IMP", 200, 0.1),
+            row("HIGH", 900, 0.99),
+            row("NEW", 10, 0.01),
+            row("RANSOM", 900, 0.95, "Known"),
+        ]
+        ranked = oracle_kev.add_risk_tiers(rows, 0.9)
+        tiers = {r["cve"]: r["risk_tier"] for r in ranked}
+        self.assertEqual(
+            tiers,
+            {"IMP": "IMPORTANT", "HIGH": "HIGH", "NEW": "CRITICAL", "RANSOM": "CRITICAL"},
+        )
+        self.assertEqual([r["cve"] for r in ranked], ["RANSOM", "NEW", "HIGH", "IMP"])
+
+    def test_old_oracle_advisory_demotes_critical_to_high(self) -> None:
+        def row(cve, advisory_url):
+            return {"cve": cve, "days_since_added": 900, "epss": 0.99,
+                    "ransomware": "Known", "date_added": "2023-01-01",
+                    "oracle_advisories": [["t", advisory_url]]}
+        ranked = oracle_kev.add_risk_tiers(
+            [
+                row("OLD", "https://x/cpujan2022.html"),
+                row("NEW", "https://x/cpuoct2026.html"),
+                row("UNKNOWN", "https://x/alert-cve-2021-44228.html"),
+            ],
+            0.9,
+            date(2026, 11, 18),
+        )
+        tiers = {r["cve"]: r["risk_tier"] for r in ranked}
+        self.assertEqual(tiers, {"OLD": "HIGH", "NEW": "CRITICAL", "UNKNOWN": "CRITICAL"})
+        old = next(r for r in ranked if r["cve"] == "OLD")
+        self.assertEqual(old["oracle_latest_advisory"], "2022-01")
+        self.assertTrue(old["stale_advisory"])
+        self.assertFalse(next(r for r in ranked if r["cve"] == "NEW")["stale_advisory"])
+        self.assertIn("likely patched", old["risk_reasons"][-1])
+
+
+class ProductTreeTests(unittest.TestCase):
+    def test_family_product_version_cve_grouping(self) -> None:
+        from csaf_analytics.product_families import load_family_rules
+
+        def row(cve, tier, products):
+            return {"cve": cve, "risk_tier": tier, "oracle_products": products}
+
+        rows = [
+            row("CVE-1", "IMPORTANT", ["Siebel CRM"]),
+            row("CVE-2", "CRITICAL", ["Oracle Communications Policy Management"]),
+            row("CVE-3", "HIGH", ["Siebel CRM", "Unknown Gadget"]),
+        ]
+        versions = {
+            ("CVE-1", "Siebel CRM"): "23.1, 23.2",
+            ("CVE-3", "Siebel CRM"): "23.1, 23.2",
+            ("CVE-2", "Oracle Communications Policy Management"): "12.6",
+        }
+        tree = oracle_kev.build_product_tree(rows, versions, load_family_rules())
+        self.assertEqual(
+            [node["family"] for node in tree],
+            ["Communications", "Siebel CRM", "Other Oracle products"],
+        )
+        siebel = tree[1]["products"][0]
+        self.assertEqual(siebel["groups"], [{"versions": "23.1, 23.2", "cves": ["CVE-1", "CVE-3"]}])
+        self.assertEqual(tree[2]["products"][0]["groups"][0]["versions"], "")
+
+    def test_ledger_versions_merge_tokens(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ledger.sqlite"
+            with sqlite3.connect(path) as db:
+                db.execute(
+                    "CREATE TABLE cve_mapping (cve text, product text, "
+                    "supported_versions text, advisory_url text)"
+                )
+                db.executemany(
+                    "INSERT INTO cve_mapping VALUES (?,?,?,?)",
+                    [
+                        ("CVE-1", "P", "1.0, 2.0", "a"),
+                        ("CVE-1", "P", "2.0, 3.0", "b"),
+                    ],
+                )
+            self.assertEqual(
+                oracle_kev.ledger_versions(path), {("CVE-1", "P"): "1.0, 2.0, 3.0"}
+            )
 
 
 if __name__ == "__main__":

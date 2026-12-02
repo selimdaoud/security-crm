@@ -1,0 +1,41 @@
+# Product families for the KEV report's product view.
+# First matching family wins; match is a case-insensitive substring of the
+# Oracle product name.  Unmatched products fall under "Other Oracle products".
+# Keep this file to the simple form below (one `- name:` and one `match: [..]`).
+families:
+- name: Communications
+  match: [Oracle Communications]
+- name: Banking and Financial Services
+  match: [Oracle Banking, FLEXCUBE, Oracle Financial Services, Oracle Insurance]
+- name: Retail
+  match: [Oracle Retail]
+- name: Hospitality
+  match: [Oracle Hospitality]
+- name: Health and Life Sciences
+  match: [Oracle Healthcare, Oracle Argus, Oracle Life Sciences]
+- name: Utilities
+  match: [Oracle Utilities]
+- name: Siebel CRM
+  match: [Siebel]
+- name: PeopleSoft
+  match: [PeopleSoft]
+- name: JD Edwards
+  match: [JD Edwards]
+- name: E-Business Suite and Supply Chain
+  match: [Oracle Concurrent Processing, Oracle Configurator, Oracle Web Applications Desktop Integrator, Oracle Payments, Oracle Demantra]
+- name: Primavera and Project Portfolio
+  match: [Primavera, Instantis]
+- name: Agile PLM
+  match: [Agile, Autovue, Product Lifecycle Analytics]
+- name: Systems and Infrastructure
+  match: [Solaris, ZFS, SD-WAN, Secure Global Desktop, Enterprise Manager Ops Center, Oracle Secure Backup]
+- name: Enterprise Manager
+  match: [Enterprise Manager, Management Cloud Engine]
+- name: Java and GraalVM
+  match: [Java SE, GraalVM, Helidon]
+- name: Database, MySQL and Data
+  match: [MySQL, Graph Server, Big Data Spatial, Autonomous Health Framework, Oracle Essbase, GoldenGate]
+- name: Fusion Middleware and Identity
+  match: [WebLogic, HTTP Server, Coherence, WebCenter, Identity Manager, Access Manager, Business Activity Monitoring, Business Intelligence, Data Integrator, Managed File Transfer, Middleware Common, Commerce, Documaker, Enterprise Data Quality, Blockchain Platform, Application Testing Suite]
+- name: Third-party components
+  match: [Apache]

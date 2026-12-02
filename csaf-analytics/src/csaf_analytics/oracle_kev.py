@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from .runtime import runtime_paths
 import hashlib
 import html
 import json
 import os
 import re
 import shutil
+import sqlite3
 import statistics
 import sys
 import time
@@ -19,7 +21,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Mapping
 
-from .phase0 import Phase0Error, ProgressCallback, _emit, _http_bytes, _http_json
+from .common import Phase0Error, ProgressCallback, _emit
+from .network import _http_bytes, _http_json
+from .product_families import classify_product, load_family_rules
+from .reporting.assets import render_template
 
 
 ORACLE_CVE_MAP_URL = (
@@ -36,6 +41,7 @@ EPSS_BATCH_SIZE = 100
 REPORT_SCHEMA_VERSION = 3
 RECENT_WINDOW_DAYS = 90
 YEAR_WINDOW_DAYS = 365
+DEFAULT_EPSS_THRESHOLD = 0.9
 USER_AGENT = "oracle-kev-report/1.0"
 HTML_REPORT_FILENAME = "report-oracle-kev.html"
 HTML_CHECKSUM_FILENAME = f"{HTML_REPORT_FILENAME}.cksum"
@@ -334,6 +340,202 @@ def _epss_scores(
         return {}, "error", str(exc)
 
 
+def select_by_epss(
+    rows: list[dict[str, Any]], threshold: float | None
+) -> list[dict[str, Any]]:
+    """Keep in-window KEVs, plus older ones whose EPSS reaches ``threshold``."""
+    selected = []
+    for row in rows:
+        epss = row.get("epss")
+        if row.get("in_window", True):
+            row["inclusion"] = "recent_kev"
+        elif threshold is not None and epss is not None and epss >= threshold:
+            row["inclusion"] = "high_epss"
+        else:
+            continue
+        selected.append(row)
+    return selected
+
+
+TIER_ORDER = {"CRITICAL": 0, "HIGH": 1, "IMPORTANT": 2}
+STALE_ADVISORY_DAYS = 730
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
+         "nov", "dec"),
+        start=1,
+    )
+}
+_MONTH_NAMES = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
+_TITLE_DATE = re.compile(
+    rf"\b({_MONTH_NAMES})[a-z]*\.?\s+(20\d{{2}})", re.IGNORECASE
+)
+_URL_DATE = re.compile(
+    rf"(?:cpu|cspu|alert)({_MONTH_NAMES})(20\d{{2}})", re.IGNORECASE
+)
+
+
+def advisory_date(title: str, url: str) -> date | None:
+    """Best-effort month of an Oracle advisory from its title or URL."""
+    for pattern, text in (
+        (_TITLE_DATE, title),
+        (_URL_DATE, url.rsplit("/", 1)[-1]),
+    ):
+        match = pattern.search(text)
+        if match:
+            return date(int(match.group(2)), _MONTHS[match.group(1).lower()], 1)
+    return None
+
+
+def add_risk_tiers(
+    rows: list[dict[str, Any]],
+    threshold: float | None = None,
+    as_of: date | None = None,
+) -> list[dict[str, Any]]:
+    """Assign CRITICAL / HIGH / IMPORTANT and return rows ranked by risk.
+
+    CRITICAL: added to KEV in the last 90 days, or ransomware-linked with a
+    high EPSS.  HIGH: high EPSS or ransomware-linked.  IMPORTANT: other KEVs
+    inside the report window.  Ties are ordered by EPSS, then KEV date.
+
+    When ``as_of`` is given, a CRITICAL entry whose newest Oracle advisory is
+    older than ``STALE_ADVISORY_DAYS`` is demoted to HIGH: Oracle shipped its fix
+    long ago, so the global risk says little about current exposure.
+    """
+    high = DEFAULT_EPSS_THRESHOLD if threshold is None else threshold
+    for row in rows:
+        epss = row.get("epss")
+        high_epss = epss is not None and epss >= high
+        ransomware = str(row.get("ransomware", "")).casefold() == "known"
+        recent = row["days_since_added"] <= RECENT_WINDOW_DAYS
+        reasons = []
+        if recent:
+            reasons.append(f"Added to KEV {row['days_since_added']} days ago")
+        if high_epss:
+            reasons.append(f"EPSS {epss:.1%}")
+        if ransomware:
+            reasons.append("Ransomware campaign use")
+        if recent or (ransomware and high_epss):
+            tier = "CRITICAL"
+        elif high_epss or ransomware:
+            tier = "HIGH"
+        else:
+            tier = "IMPORTANT"
+            reasons.append("In KEV, added within the report window")
+        dates = [
+            found
+            for title, url in row.get("oracle_advisories", [])
+            if (found := advisory_date(str(title), str(url)))
+        ]
+        latest = max(dates) if dates else None
+        row["oracle_latest_advisory"] = latest.isoformat()[:7] if latest else None
+        row["stale_advisory"] = False
+        if (
+            tier == "CRITICAL"
+            and as_of is not None
+            and latest is not None
+            and (as_of - latest).days > STALE_ADVISORY_DAYS
+        ):
+            tier = "HIGH"
+            row["stale_advisory"] = True
+            reasons.append(
+                f"Newest Oracle advisory is old ({latest:%b %Y}); likely patched"
+            )
+        row["risk_tier"] = tier
+        row["risk_reasons"] = reasons
+    # Stable passes: newest KEV first, then highest EPSS, then tier.
+    ranked = sorted(rows, key=lambda row: row["date_added"], reverse=True)
+    ranked.sort(key=lambda row: row.get("epss") or 0.0, reverse=True)
+    ranked.sort(key=lambda row: TIER_ORDER[row["risk_tier"]])
+    return ranked
+
+
+def ledger_versions(ledger: Path) -> dict[tuple[str, str], str]:
+    """Map ``(CVE, product)`` to its supported versions from the Oracle ledger."""
+    if not ledger.is_file():
+        raise Phase0Error(f"Ledger file does not exist: {ledger}")
+    merged: dict[tuple[str, str], list[str]] = {}
+    try:
+        with sqlite3.connect(f"{ledger.resolve().as_uri()}?mode=ro", uri=True) as db:
+            query = (
+                "SELECT cve, product, supported_versions FROM cve_mapping "
+                "ORDER BY cve, product, advisory_url"
+            )
+            for cve, product, versions in db.execute(query):
+                tokens = merged.setdefault((str(cve).upper(), str(product)), [])
+                for token in str(versions or "").split(","):
+                    token = token.strip()
+                    if token and token not in tokens:
+                        tokens.append(token)
+    except sqlite3.Error as exc:
+        raise Phase0Error(f"Cannot read ledger {ledger}: {exc}") from exc
+    return {key: ", ".join(tokens) for key, tokens in merged.items()}
+
+
+def build_product_tree(
+    rows: list[dict[str, Any]],
+    versions: Mapping[tuple[str, str], str] | None,
+    family_rules: list[tuple[str, list[str]]],
+) -> list[dict[str, Any]]:
+    """Group KEV rows as family -> product -> supported versions -> CVEs.
+
+    ``rows`` must already be ranked by risk so CVEs stay in priority order.
+    Families are ordered by their highest tier, then number of CVEs.
+    """
+    tiers = {row["cve"]: TIER_ORDER[row["risk_tier"]] for row in rows}
+    families: dict[str, dict[str, dict[str, list[str]]]] = {}
+    for row in rows:
+        for product in row["oracle_products"]:
+            family = classify_product(product, family_rules)
+            version = (versions or {}).get((row["cve"], product), "")
+            groups = families.setdefault(family, {}).setdefault(product, {})
+            cves = groups.setdefault(version, [])
+            if row["cve"] not in cves:
+                cves.append(row["cve"])
+
+    def best(cves: list[str]) -> int:
+        return min(tiers[cve] for cve in cves)
+
+    tree = []
+    for family, products in families.items():
+        product_nodes = []
+        for product, groups in products.items():
+            group_nodes = [
+                {"versions": version, "cves": cves}
+                for version, cves in sorted(
+                    groups.items(), key=lambda item: (best(item[1]), item[0] == "", item[0])
+                )
+            ]
+            product_nodes.append({"product": product, "groups": group_nodes})
+        product_nodes.sort(
+            key=lambda node: (
+                min(best(g["cves"]) for g in node["groups"]),
+                node["product"].casefold(),
+            )
+        )
+        all_cves = {c for node in product_nodes for g in node["groups"] for c in g["cves"]}
+        tree.append(
+            {
+                "family": family,
+                "cve_count": len(all_cves),
+                "products": product_nodes,
+            }
+        )
+    tree.sort(
+        key=lambda node: (
+            min(
+                best(g["cves"])
+                for product in node["products"]
+                for g in product["groups"]
+            ),
+            -node["cve_count"],
+            node["family"].casefold(),
+        )
+    )
+    return tree
+
+
 def add_publication_lag(
     rows: list[dict[str, Any]], publication_dates: Mapping[str, str]
 ) -> None:
@@ -368,8 +570,13 @@ def correlate_oracle_kevs(
     *,
     as_of: date,
     days: int = 365,
+    include_older: bool = False,
 ) -> list[dict[str, Any]]:
-    """Return Oracle-mapped KEVs added within the requested rolling window."""
+    """Return Oracle-mapped KEVs added within the requested rolling window.
+
+    With ``include_older`` the KEVs added before the window are returned too,
+    flagged ``in_window=False``, so a later EPSS filter can retain them.
+    """
     if days <= 0:
         raise Phase0Error("Report window must be greater than zero days")
     cutoff = as_of - timedelta(days=days)
@@ -384,7 +591,7 @@ def correlate_oracle_kevs(
             added = date.fromisoformat(str(item.get("dateAdded") or ""))
         except ValueError:
             continue
-        if not cutoff <= added <= as_of:
+        if added > as_of or (added < cutoff and not include_older):
             continue
         oracle_mappings = mappings[cve]
         rows.append(
@@ -392,6 +599,7 @@ def correlate_oracle_kevs(
                 "cve": cve,
                 "date_added": added.isoformat(),
                 "days_since_added": (as_of - added).days,
+                "in_window": added >= cutoff,
                 "vendor_project": str(item.get("vendorProject") or ""),
                 "kev_product": str(item.get("product") or ""),
                 "vulnerability_name": str(item.get("vulnerabilityName") or ""),
@@ -429,6 +637,9 @@ def build_report_data(
     nvd_detail: str,
     epss_status: str,
     epss_detail: str,
+    epss_threshold: float | None = None,
+    product_tree: list[dict[str, Any]] | None = None,
+    versions_available: bool = False,
 ) -> dict[str, Any]:
     products = sorted(
         {product for row in rows for product in row["oracle_products"]}
@@ -442,11 +653,12 @@ def build_report_data(
     epss_scores = sum(row.get("epss") is not None for row in rows)
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
-        "title": "CISA KEV for Oracle Products",
+        "title": "KEV/EPSS Exposure for Oracle Products",
         "generated_at": generated_at.isoformat().replace("+00:00", "Z"),
         "as_of": as_of.isoformat(),
         "window_days": days,
         "window_start": (as_of - timedelta(days=days)).isoformat(),
+        "epss_inclusion_threshold": epss_threshold,
         "sources": {
             "oracle": {
                 "url": ORACLE_CVE_MAP_URL,
@@ -481,60 +693,35 @@ def build_report_data(
             "added_last_365_days": sum(
                 row["days_since_added"] <= YEAR_WINDOW_DAYS for row in rows
             ),
+            "critical": sum(row.get("risk_tier") == "CRITICAL" for row in rows),
+            "high": sum(row.get("risk_tier") == "HIGH" for row in rows),
+            "important": sum(row.get("risk_tier") == "IMPORTANT" for row in rows),
+            "high_epss_older": sum(
+                row.get("inclusion") == "high_epss" for row in rows
+            ),
             "ransomware_known": sum(
                 row["ransomware"].casefold() == "known" for row in rows
             ),
             "median_publication_to_kev_days": median_lag,
         },
         "products": products,
+        "versions_available": versions_available,
+        "product_tree": product_tree or [],
         "kevs": rows,
     }
 
 
 def render_report_html(report: Mapping[str, Any]) -> str:
     """Render a self-contained report in the Phase 0 dashboard visual style."""
-    title = html.escape(str(report.get("title") or "CISA KEV for Oracle Products"))
+    title = html.escape(str(report.get("title") or "KEV/EPSS Exposure for Oracle Products"))
     new_90d = int((report.get("kpis") or {}).get("added_last_90_days") or 0)
+    critical = int((report.get("kpis") or {}).get("critical") or 0)
     embedded_json = json.dumps(
         report, ensure_ascii=False, separators=(",", ":")
     ).replace("</", "<\\/").replace("\u2028", "\\u2028").replace(
         "\u2029", "\\u2029"
     )
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="report-data" content="oracle-kev-report-data.json">
-<meta name="new90D" content="{new_90d}">
-<title>{title}</title>
-<style>
-:root{{--brand:#c74634;--ink:#161513;--muted:#665f58;--line:#e4e1dc;--bg:#fff;--soft:#faf9f8;--blue:#0572ce;--redbg:#fbedeb;--amber:#a65f00;--amberbg:#fdf3e3;--green:#1b7a3e;--greenbg:#eaf5ee;--radius:6px}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font:13px/1.5 "Oracle Sans","Helvetica Neue",Arial,sans-serif}}.cr{{max-width:1400px;margin:auto;padding:20px}}a{{color:var(--blue);text-decoration:none}}a:hover{{text-decoration:underline}}
-.cr-head{{border-bottom:3px solid var(--brand);padding-bottom:12px;margin-bottom:18px}}h1{{font-size:20px;font-weight:400;margin:0}}.cr-meta{{display:flex;flex-wrap:wrap;gap:14px;margin-top:5px;color:var(--muted);font-size:11px}}.cr-meta b{{color:var(--ink)}}
-.cr-note{{border-left:3px solid var(--blue);background:#e8f2fb;padding:9px 12px;margin-bottom:14px;border-radius:0 var(--radius) var(--radius) 0}}.cr-health{{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}}.badge{{display:inline-block;border-radius:10px;padding:2px 8px;font-size:10.5px;background:#f5f4f2}}.ok{{color:var(--green);background:var(--greenbg)}}.warn{{color:var(--amber);background:var(--amberbg)}}
-.cr-kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:20px}}.cr-kpi{{border:1px solid var(--line);background:var(--soft);border-radius:var(--radius);padding:11px 13px}}.cr-kpi.danger{{background:var(--redbg)}}.cr-kpi.warning{{background:var(--amberbg)}}.cr-kpi .l{{text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-size:10.5px}}.cr-kpi .v{{font-size:22px;font-weight:300}}.cr-kpi .s{{color:var(--muted);font-size:10.5px}}
-details.section{{border:1px solid var(--line);border-radius:var(--radius);margin-bottom:9px;overflow:hidden}}details.section>summary{{cursor:pointer;background:var(--soft);padding:10px 14px;display:flex;gap:9px;align-items:center}}summary b{{font-weight:600}}summary small{{color:var(--muted)}}summary .count{{margin-left:auto;color:var(--muted)}}.body{{padding:14px;overflow:auto}}
-.tools{{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center}}.tools label{{color:var(--muted);font-size:11px}}input,select{{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:4px;background:white}}table{{width:100%;border-collapse:collapse;font-size:12px}}th{{text-align:left;text-transform:uppercase;letter-spacing:.35px;font-size:10.5px;color:var(--muted);cursor:pointer;white-space:nowrap}}th,td{{padding:7px 8px;border-bottom:1px solid #f0eeea;vertical-align:top}}tbody tr:hover{{background:var(--soft)}}.num{{text-align:right;font-variant-numeric:tabular-nums}}.mono{{font-family:Menlo,Consolas,monospace;font-size:11px}}.tag{{display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600}}.red{{background:var(--redbg);color:#8a2e22}}.amber{{background:var(--amberbg);color:var(--amber)}}.blue{{background:#e8f2fb;color:#04559b}}.green{{background:var(--greenbg);color:var(--green)}}
-.mapping{{border:0;margin:0;overflow:visible}}.mapping summary{{cursor:pointer;color:var(--blue);white-space:nowrap}}.mapping-list{{min-width:280px;padding:5px 0;display:grid;gap:5px}}.mapping-list span{{display:block;color:var(--muted);font-size:10px}}.description{{min-width:260px;max-width:420px}}.foot{{border-top:1px solid var(--line);margin-top:20px;padding-top:10px;color:var(--muted);font-size:10.5px}}
-@media(max-width:700px){{.cr{{padding:10px}}}}@media print{{.tools{{display:none}}details.section{{break-inside:avoid}}}}
-</style></head><body><main class="cr" id="REPORT_ROOT"></main>
-<script type="application/json" id="report-data">{embedded_json}</script>
-<script>
-(()=>{{"use strict";
-const d=JSON.parse(document.getElementById("report-data").textContent),root=document.getElementById("REPORT_ROOT");
-const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
-const n=v=>new Intl.NumberFormat("en-US").format(v??0),safeUrl=v=>{{try{{const u=new URL(v);return /^https?:$/.test(u.protocol)?u.href:""}}catch(_e){{return ""}}}};
-const link=(url,label)=>{{const u=safeUrl(url);return u?`<a href="${{esc(u)}}" target="_blank" rel="noopener">${{esc(label)}}</a>`:esc(label)}};
-const kpi=(label,value,sub,kind="")=>`<div class="cr-kpi ${{kind}}"><div class="l">${{esc(label)}}</div><div class="v">${{value==null?"n/a":n(value)}}</div><div class="s">${{esc(sub)}}</div></div>`;
-const mappings=r=>`<details class="mapping"><summary>${{n(r.oracle_products.length)}} Oracle product${{r.oracle_products.length!==1?"s":""}}</summary><div class="mapping-list">${{r.oracle_mappings.map(m=>`<div><b>${{esc(m.product)}}</b>${{m.product_id?` <span class="mono">[${{esc(m.product_id)}}]</span>`:""}}<span>${{link(m.advisory_url,m.advisory)}}</span></div>`).join("")}}</div></details>`;
-const status=r=>[r.days_since_added<={RECENT_WINDOW_DAYS}?'<span class="tag red">NEW 90D</span>':'<span class="tag blue">KEV</span>',r.ransomware.toLowerCase()==="known"?'<span class="tag red">Ransomware</span>':""].filter(Boolean).join(" ");
-const epss=r=>r.epss==null?"n/a":`${{(Number(r.epss)*100).toFixed(2)}}%${{r.epss_percentile==null?"":`<br><small>${{(Number(r.epss_percentile)*100).toFixed(1)}}th percentile</small>`}}`;
-const rows=d.kevs.map(r=>`<tr data-product="${{esc(r.oracle_products.join(" | "))}}" data-ransomware="${{r.ransomware.toLowerCase()==="known"?1:0}}" data-age="${{r.days_since_added}}"><td class="mono">${{link(`https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=${{encodeURIComponent(r.cve)}}`,r.cve)}}</td><td data-sort="${{esc(r.date_added)}}">${{esc(r.date_added)}}<br><small>${{n(r.days_since_added)}} days ago</small></td><td data-sort="${{r.publication_to_kev_days??-1}}">${{r.publication_to_kev_days==null?"n/a":n(r.publication_to_kev_days)+" days"}}${{r.cve_published?`<br><small>Published ${{esc(r.cve_published)}}</small>`:""}}</td><td class="num" data-sort="${{r.epss??-1}}">${{epss(r)}}</td><td><b>${{esc(r.vulnerability_name)}}</b><div class="description">${{esc(r.description)}}</div></td><td>${{mappings(r)}}</td><td>${{r.oracle_advisories.map(a=>link(a[1],a[0])).join("<br>")}}</td><td>${{status(r)}}</td></tr>`).join("");
-const productOptions=d.products.map(p=>`<option value="${{esc(p)}}">${{esc(p)}}</option>`).join("");
-root.innerHTML=`<header class="cr-head"><h1>${{esc(d.title)}}</h1><div class="cr-meta"><span><b>As of</b> ${{esc(d.as_of)}}</span><span><b>Window</b> ${{esc(d.window_start)}} to ${{esc(d.as_of)}}</span><span><b>Generated</b> ${{esc(d.generated_at)}}</span></div></header><div class="cr-note"><b>Interpretation.</b> CISA KEV confirms that exploitation has occurred in the wild; it does not assert that exploitation is continuing today. <b>Publication → KEV lag</b> measures elapsed time from NVD publication to CISA catalog addition, not time to first exploitation. <b>EPSS</b> is FIRST's estimated probability of exploitation in the next 30 days, not confirmation of exploitation. Oracle product relevance comes from Oracle's CVE-to-advisory mapping. Verify affected versions in the linked advisory.</div><div class="cr-health"><span class="badge ok">CISA KEV ${{esc(d.sources.cisa_kev.catalog_version)}}</span><span class="badge ok">${{n(d.sources.oracle.mapped_cves)}} Oracle-mapped CVEs</span><span class="badge ${{d.sources.nvd.status==="success"?"ok":"warn"}}">NVD publication dates: ${{esc(d.sources.nvd.status)}} (${{n(d.sources.nvd.publication_dates)}}/${{n(d.kevs.length)}})</span><span class="badge ${{d.sources.epss.status==="success"?"ok":"warn"}}">EPSS: ${{esc(d.sources.epss.status)}} (${{n(d.sources.epss.scores)}}/${{n(d.kevs.length)}})</span>${{d.sources.oracle.coverage_note?`<span class="badge">Oracle coverage: ${{esc(d.sources.oracle.coverage_note)}}</span>`:""}}</div><div class="cr-kpis">${{kpi("Oracle KEVs",d.kpis.oracle_kevs,"added in the report window","danger")}}${{kpi("Added in 90 days",d.kpis.added_last_90_days,"newest exploitation evidence","danger")}}${{kpi("Added in 1 year",d.kpis.added_last_365_days,"rolling 365-day view","danger")}}${{kpi("Median publish → KEV",d.kpis.median_publication_to_kev_days,"days from NVD publication","warning")}}${{kpi("Oracle products",d.kpis.oracle_products,"distinct mapped products")}}${{kpi("Ransomware known",d.kpis.ransomware_known,"CISA campaign flag","warning")}}</div><details class="section" open><summary><b>Oracle KEV decision list</b><small>newest CISA additions first</small><span class="count">${{n(d.kevs.length)}}</span></summary><div class="body" data-filter><div class="tools"><input type="search" placeholder="Search CVE, product, advisory…"><select data-product><option value="">All Oracle products</option>${{productOptions}}</select><label><input type="radio" name="kev-age-window" value="{RECENT_WINDOW_DAYS}" checked> Added in last 90 days</label><label><input type="radio" name="kev-age-window" value="{YEAR_WINDOW_DAYS}"> Added in last 1 year</label><input type="checkbox" data-ransomware> Known ransomware use</label><span data-count></span></div><table><thead><tr><th>CVE</th><th data-asc="0" title="Default order: newest to oldest">KEV added ↓</th><th title="Elapsed days from NVD publication to CISA KEV addition">Publish → KEV</th><th title="FIRST estimated probability of exploitation in the next 30 days">EPSS</th><th>Vulnerability</th><th>Oracle products</th><th>Oracle advisory</th><th>Signals</th></tr></thead><tbody>${{rows}}</tbody></table></div></details><footer class="foot">Sources: ${{link(d.sources.oracle.url,"Oracle CVE-to-Advisory mapping")}} · ${{link(d.sources.cisa_kev.url,"CISA Known Exploited Vulnerabilities catalog")}} · ${{link(d.sources.nvd.url,"NVD CVE API")}} · ${{link(d.sources.epss.url,"FIRST EPSS API")}}. This product uses data from the NVD API but is not endorsed or certified by the NVD. This report describes vendor-published applicability, not confirmed exposure in your environment.<br>Report schema v${{esc(d.schema_version)}}</footer>`;
-root.querySelectorAll("th").forEach((th,i)=>th.addEventListener("click",()=>{{const body=th.closest("table")?.tBodies[0];if(!body)return;const asc=th.dataset.asc!=="1";th.closest("table").querySelectorAll("th").forEach(x=>delete x.dataset.asc);th.dataset.asc=asc?"1":"0";[...body.rows].sort((x,y)=>{{const av=x.cells[i]?.dataset.sort??x.cells[i]?.textContent.trim()??"",bv=y.cells[i]?.dataset.sort??y.cells[i]?.textContent.trim()??"";return (asc?1:-1)*String(av).localeCompare(String(bv),undefined,{{numeric:true}})}}).forEach(row=>body.appendChild(row))}}));
-const scope=root.querySelector("[data-filter]"),apply=()=>{{const q=scope.querySelector('input[type="search"]').value.toLowerCase(),product=scope.querySelector("[data-product]").value,age=Number(scope.querySelector('input[name="kev-age-window"]:checked')?.value||{RECENT_WINDOW_DAYS}),ransomware=scope.querySelector("[data-ransomware]").checked;let count=0;[...scope.querySelector("tbody").rows].forEach(row=>{{const show=(!q||row.textContent.toLowerCase().includes(q))&&(!product||row.dataset.product.split(" | ").includes(product))&&Number(row.dataset.age)<=age&&(!ransomware||row.dataset.ransomware==="1");row.hidden=!show;if(show)count++}});scope.querySelector("[data-count]").textContent=n(count)+" rows"}};scope.querySelectorAll("input,select").forEach(control=>control.addEventListener("input",apply));apply();
-}})();
-</script></body></html>"""
+    return render_template("oracle-kev.html", {'new_90d': str(new_90d), 'critical': str(critical), 'title': str(title), 'embedded_json': str(embedded_json), 'RECENT_WINDOW_DAYS': str(RECENT_WINDOW_DAYS), 'YEAR_WINDOW_DAYS': str(YEAR_WINDOW_DAYS)})
 
 
 def _read_bytes(
@@ -574,6 +761,9 @@ def generate_oracle_kev_report(
     kev_file: Path | None = None,
     nvd_file: Path | None = None,
     epss_file: Path | None = None,
+    epss_threshold: float | None = DEFAULT_EPSS_THRESHOLD,
+    ledger_file: Path | None = None,
+    families_file: Path | None = None,
     timeout: float = 15,
     retries: int = 1,
     now: datetime | None = None,
@@ -614,11 +804,35 @@ def generate_oracle_kev_report(
     )
     mappings, source_note = parse_oracle_cve_map(oracle_raw)
     catalog = parse_kev_catalog(kev_raw)
-    rows = correlate_oracle_kevs(mappings, catalog, as_of=report_date, days=days)
+    rows = correlate_oracle_kevs(
+        mappings,
+        catalog,
+        as_of=report_date,
+        days=days,
+        include_older=epss_threshold is not None,
+    )
     _emit(
         progress,
         "INFO",
-        f"Matched {len(rows)} recent KEVs to {len(mappings):,} Oracle CVEs",
+        f"Matched {len(rows)} KEVs to {len(mappings):,} Oracle CVEs "
+        f"({sum(r['in_window'] for r in rows)} inside the window)",
+    )
+    epss_scores, epss_status, epss_detail = _epss_scores(
+        [str(row["cve"]) for row in rows],
+        timeout=timeout,
+        retries=retries,
+        local_file=epss_file,
+        progress=progress,
+    )
+    add_epss_scores(rows, epss_scores)
+    _emit(progress, "INFO" if epss_status == "success" else "WARN", epss_detail)
+    rows = select_by_epss(rows, epss_threshold)
+    _emit(
+        progress,
+        "INFO",
+        f"Kept {len(rows)} KEVs, including "
+        f"{sum(r['inclusion'] == 'high_epss' for r in rows)} older with "
+        f"EPSS >= {epss_threshold}",
     )
     publication_dates, nvd_status, nvd_detail = _nvd_publication_dates(
         [str(row["cve"]) for row in rows],
@@ -630,15 +844,13 @@ def generate_oracle_kev_report(
     )
     add_publication_lag(rows, publication_dates)
     _emit(progress, "INFO" if nvd_status == "success" else "WARN", nvd_detail)
-    epss_scores, epss_status, epss_detail = _epss_scores(
-        [str(row["cve"]) for row in rows],
-        timeout=timeout,
-        retries=retries,
-        local_file=epss_file,
-        progress=progress,
-    )
-    add_epss_scores(rows, epss_scores)
-    _emit(progress, "INFO" if epss_status == "success" else "WARN", epss_detail)
+    rows = add_risk_tiers(rows, epss_threshold, report_date)
+    versions = ledger_versions(ledger_file) if ledger_file is not None else None
+    if versions is None:
+        _emit(progress, "WARN", "No --ledger: product view will not show versions")
+    else:
+        _emit(progress, "INFO", f"Loaded supported versions from {ledger_file}")
+    product_tree = build_product_tree(rows, versions, load_family_rules(families_file))
     report = build_report_data(
         rows,
         catalog,
@@ -651,6 +863,9 @@ def generate_oracle_kev_report(
         nvd_detail=nvd_detail,
         epss_status=epss_status,
         epss_detail=epss_detail,
+        epss_threshold=epss_threshold,
+        product_tree=product_tree,
+        versions_available=versions is not None,
     )
 
     output_root = output_root.expanduser()
@@ -769,7 +984,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("var/output"),
+        default=runtime_paths().reports,
         help="Parent directory for reports (default: var/output)",
     )
     parser.add_argument(
@@ -788,6 +1003,30 @@ def _parser() -> argparse.ArgumentParser:
         "--as-of", type=_date_argument, help="Window end date in YYYY-MM-DD"
     )
     parser.add_argument("--oracle-map-file", type=Path, help="Local Oracle mapping HTML")
+    parser.add_argument(
+        "--epss-threshold",
+        type=float,
+        default=DEFAULT_EPSS_THRESHOLD,
+        help=(
+            "Also include Oracle-mapped KEVs added before the window whose EPSS "
+            f"is at least this value (default: {DEFAULT_EPSS_THRESHOLD})"
+        ),
+    )
+    parser.add_argument(
+        "--no-epss-inclusion",
+        action="store_true",
+        help="Disable the EPSS rule: only KEVs added inside the window are listed",
+    )
+    parser.add_argument(
+        "--ledger",
+        type=Path,
+        help="Oracle CVE ledger SQLite; adds supported versions to the product view",
+    )
+    parser.add_argument(
+        "--families-file",
+        type=Path,
+        help="YAML product-family rules (default: rules/oracle-product-families.yaml)",
+    )
     parser.add_argument("--kev-file", type=Path, help="Local CISA KEV JSON")
     parser.add_argument("--nvd-file", type=Path, help="Local NVD CVE API JSON")
     parser.add_argument("--epss-file", type=Path, help="Local FIRST EPSS API JSON")
@@ -809,6 +1048,9 @@ def main(argv: list[str] | None = None) -> int:
             kev_file=args.kev_file,
             nvd_file=args.nvd_file,
             epss_file=args.epss_file,
+            epss_threshold=None if args.no_epss_inclusion else args.epss_threshold,
+            ledger_file=args.ledger,
+            families_file=args.families_file,
             timeout=args.timeout,
             retries=args.retries,
             progress=None if args.quiet else _console_progress,

@@ -9,9 +9,9 @@ report generator.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import html
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -22,6 +22,7 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable, Iterable
+from urllib.parse import urlsplit
 
 
 ORACLE_SECURITY_RSS_URL = (
@@ -29,7 +30,7 @@ ORACLE_SECURITY_RSS_URL = (
     "rss-otn-sec.xml"
 )
 SCHEMA_VERSION = 1
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 
 class LedgerError(RuntimeError):
@@ -44,28 +45,55 @@ class _TableParser(HTMLParser):
         self.tables: list[list[list[str]]] = []
         self._depth = 0
         self._table: list[list[str]] | None = None
-        self._row: list[list[str]] | None = None
+        self._row: list[str | None] | None = None
         self._cell: list[str] | None = None
+        self._spans: dict[int, tuple[int, str]] = {}
+        self._column = 0
+        self._colspan = self._rowspan = 1
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "table":
             if self._depth == 0:
                 self._table = []
+                self._spans = {}
             self._depth += 1
         elif tag == "tr" and self._depth == 1:
             self._row = []
-        elif tag in {"td", "th"} and self._row is not None:
+            self._column = 0
+            for column, (remaining, value) in list(self._spans.items()):
+                self._row.extend([None] * (column + 1 - len(self._row)))
+                self._row[column] = value
+                if remaining == 1:
+                    del self._spans[column]
+                else:
+                    self._spans[column] = (remaining - 1, value)
+        elif tag in {"td", "th"} and self._row is not None and self._depth == 1:
             self._cell = []
+            attributes = dict(attrs)
+            def span(name: str) -> int:
+                try:
+                    return max(1, min(1000, int(attributes.get(name) or 1)))
+                except ValueError:
+                    return 1
+            self._colspan, self._rowspan = span("colspan"), span("rowspan")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in {"td", "th"} and self._cell is not None:
+        if tag in {"td", "th"} and self._cell is not None and self._depth == 1:
             assert self._row is not None
-            self._row.append(" ".join(" ".join(self._cell).split()))
+            value = " ".join(" ".join(self._cell).split())
+            while self._column < len(self._row) and self._row[self._column] is not None:
+                self._column += 1
+            for column in range(self._column, self._column + self._colspan):
+                self._row.extend([None] * (column + 1 - len(self._row)))
+                self._row[column] = value
+                if self._rowspan > 1:
+                    self._spans[column] = (self._rowspan - 1, value)
+            self._column += self._colspan
             self._cell = None
-        elif tag == "tr" and self._row is not None:
+        elif tag == "tr" and self._row is not None and self._depth == 1:
             assert self._table is not None
             if self._row:
-                self._table.append(self._row)
+                self._table.append([value or "" for value in self._row])
             self._row = None
         elif tag == "table" and self._depth:
             self._depth -= 1
@@ -118,6 +146,13 @@ def _emit(progress: Callable[[str], None] | None, message: str) -> None:
 
 
 def _source_type(guid: str, title: str, url: str) -> str | None:
+    # Oracle RSS titles occasionally use generic wording for quarterly CPUs.
+    # The canonical advisory filename distinguishes CPU from CSPU reliably.
+    filename=urlsplit(url).path.rsplit('/',1)[-1].casefold()
+    if filename.startswith('cspu'):
+        return 'CSPU'
+    if filename.startswith('cpu'):
+        return 'CPU'
     value = " ".join((guid, title, url)).casefold()
     if "cspu" in value or "critical security patch update" in value:
         return "CSPU"
@@ -389,7 +424,9 @@ def sync_ledger(
                 "select content_sha256, parse_status, parser_version from source_document where advisory_url = ?", (item["url"],)
             ).fetchone()
             if current and current["content_sha256"] == digest and current["parse_status"] == "success" and current["parser_version"] == PARSER_VERSION:
-                connection.execute("update source_document set fetched_at = ? where advisory_url = ?", (now.isoformat(), item["url"]))
+                connection.execute("""update source_document set fetched_at=?,rss_guid=?,advisory_title=?,
+                                   source_type=?,published_on=? where advisory_url=?""",
+                                   (now.isoformat(),item['guid'],item['title'],item['source_type'],item['published_on'],item['url']))
                 _emit(progress, f"[{index}/{len(items)}] Unchanged; retained existing {current['parse_status']} mappings.")
                 continue
             if not mappings:
@@ -459,10 +496,20 @@ def rebuild_ledger(database: Path, map_html: Path, **kwargs: Any) -> tuple[int, 
     staging_map = map_html.with_name(f".{map_html.name}.rebuild")
     try:
         _emit(kwargs.get("progress"), f"Rebuilding ledger in staging database {staging}")
+        if database.exists():
+            # Preserve additive enrichment tables/views while rebuilding Oracle data.
+            with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as source:
+                with closing(sqlite3.connect(staging)) as target, target:
+                    source.backup(target)
+                    target.execute("pragma foreign_keys = on")
+                    target.execute("delete from cve_mapping")
+                    target.execute("delete from source_document")
         result = sync_ledger(staging, staging_map, **kwargs)
         if database.exists():
             backup = database.with_name(f"{database.name}.{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.bak")
-            shutil.copy2(database, backup)
+            with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as source:
+                with closing(sqlite3.connect(backup)) as target, target:
+                    source.backup(target)
             _emit(kwargs.get("progress"), f"Backed up active ledger to {backup}")
         staging.replace(database)
         staging_map.replace(map_html)

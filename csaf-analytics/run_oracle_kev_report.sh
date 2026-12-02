@@ -3,6 +3,16 @@
 
 set -euo pipefail
 
+# Cron does not read ~/.profile.  Load optional secrets (for example
+# NVD_API_KEY) from a private file kept outside the repository.
+ENV_FILE="${SECURITY_CRM_ENV_FILE:-$HOME/.config/security-crm/env}"
+if [ -r "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_DIR="${CSAF_ANALYTICS_DATA_DIR:-$SCRIPT_DIR/var}"
 DATA_DIR="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().resolve())' "$DATA_DIR")"
